@@ -55,4 +55,5 @@ After the change, `runtime.addspecial` fell from 20% of the Go route's profile t
 
 - polyroute carries a patch to someone else's generated code. A new SDK version builds unpatched until polyroute adds its digests, and a jco-style guard test fails if the pinned module ever stops matching.
 - If upstream wit-bindgen starts cancelling cleanups, delete the patch and bump the pinned SDK.
-- Not verified: Windows, Linux, provider deployments, and cold starts.
+- CI ran both test files on Linux, macOS, and Windows with Node 22 and 24, and the pinned SDK matched both digests on each. The timings are from macOS only.
+- Not verified: provider deployments and cold starts.
