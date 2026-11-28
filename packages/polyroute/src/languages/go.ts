@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { PolyrouteError } from "../errors.js";
+import { prepareGoSdkPatch } from "./go-sdk.js";
 import { createQueue, runTool } from "./process.js";
 import type { Language, RouteBuildInput, RouteBuildResult } from "./types.js";
 
@@ -77,10 +78,21 @@ export async function buildGoRoute({
     );
   }
 
+  // The pinned SDK's bindings never cancel a resource's cleanup, which makes
+  // every request slower than the last until the instance is replaced. The
+  // build uses a patched copy; see `go-sdk.ts`.
+  const sdk = await prepareGoSdkPatch({
+    routeDir,
+    workDir: outDir,
+    cacheDir,
+    version: GO_WASI_VERSION,
+    missing,
+  });
   try {
     const result = await runTool("go", ["tool", "componentize-go", "build", "-o", output], {
       cwd: routeDir,
       missing,
+      ...(sdk.patched ? { env: sdk.env } : {}),
     });
     if (result.exitCode !== 0) {
       const diagnostics = `${result.stdout}${result.stderr}`.trimEnd();
@@ -92,6 +104,7 @@ export async function buildGoRoute({
     return { wasm: await readFile(output), sources: await listGoSources(routeDir) };
   } finally {
     await rm(output, { force: true });
+    if (sdk.patched) await sdk.dispose();
   }
 }
 

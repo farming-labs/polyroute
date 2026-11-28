@@ -143,6 +143,8 @@ go get -tool github.com/bytecodealliance/componentize-go@v0.5.3
 
 The route needs its own `go.mod` because componentize-go only finds its WIT when it runs from the module root. It also only looks in modules that are already downloaded, so polyroute runs `go mod download` in the route's module before each build. The first build needs access to the Go module proxy, or a module cache that already has the route's dependencies. Every `.go` file in the route's directory is part of the route, and editing any of them, or `go.mod`, rebuilds it in dev.
 
+polyroute builds the route against a patched copy of that `go.bytecodealliance.org/wasi` version. The upstream bindings register a cleanup for every resource and never cancel it, not even on `Drop`. Each new registration costs more than the last, until the instance is replaced. The copy cancels a resource's cleanup when it gives up its handle. The build passes the copy to Go with a temporary `-modfile`, so it doesn't change your `go.mod`, `go.sum`, or module cache. Any other SDK version, a `go.mod` that replaces the module, a vendored module, or a `GOFLAGS` that sets `-modfile` builds against the SDK as it is. [ADR 0025](docs/decisions/0025-cancel-go-resource-cleanups.md) has the details and measurements.
+
 #### Go on Windows
 
 componentize-go's Go wrapper downloads its binary the first time it runs. On Windows that download fails with a 404: the wrapper asks for `componentize-go-windows-amd64.tar.gz`, but releases only ship a `.zip`. Until that's fixed upstream, put the binary in the wrapper's cache yourself, once per machine, in PowerShell:
