@@ -8,6 +8,8 @@ import {
   OutgoingResponse,
   createImports,
   createLineSink,
+  latin1Decode,
+  latin1Encode,
   readOutgoingResponse,
 } from "./host.js";
 
@@ -139,6 +141,55 @@ describe("IncomingRequest", () => {
     });
     expect(patch.method()).toEqual({ tag: "patch" });
   });
+
+  it("hands the route each header's exact bytes, in the order Headers gives them", () => {
+    const headers = new Headers();
+    headers.append("X-Name", "Ren\u00e9e");
+    headers.append("accept", "text/html");
+    headers.append("accept", "*/*");
+    headers.append("set-cookie", "a=1");
+    headers.append("set-cookie", "b=2");
+    headers.append("host", "example.com");
+    const request = new IncomingRequest({
+      method: "GET",
+      url: new URL("http://example.com/"),
+      headers,
+      body: new Uint8Array(0),
+    });
+    expect(
+      request
+        .headers()
+        .entries()
+        .map(([name, value]) => [name, [...value]]),
+    ).toEqual([
+      ["accept", [...bytes("text/html, */*")]],
+      ["set-cookie", [...bytes("a=1")]],
+      ["set-cookie", [...bytes("b=2")]],
+      ["x-name", [...bytes("Ren"), 0xe9, ...bytes("e")]],
+    ]);
+    expect(thrown(() => request.headers().append("x-late", bytes("1")))).toEqual({
+      tag: "immutable",
+    });
+  });
+});
+
+describe("latin1Encode and latin1Decode", () => {
+  it("map every byte value to one character and back", () => {
+    const all = Uint8Array.from({ length: 256 }, (_, index) => index);
+    const value = latin1Decode(all);
+    expect(value).toHaveLength(256);
+    expect(value.charCodeAt(0x9f)).toBe(0x9f);
+    expect(value.charCodeAt(0xe9)).toBe(0xe9);
+    expect([...latin1Encode(value)]).toEqual([...all]);
+  });
+
+  it("decode values longer than one call to fromCharCode takes", () => {
+    const long = Uint8Array.from({ length: 20_000 }, (_, index) => 0x61 + (index % 26));
+    const value = latin1Decode(long);
+    expect(value).toHaveLength(20_000);
+    expect(value.slice(8190, 8194)).toBe("abcd");
+    expect([...latin1Encode(value)]).toEqual([...long]);
+  });
 });
 
 describe("createLineSink", () => {
@@ -160,5 +211,17 @@ describe("createLineSink", () => {
       sink.flush();
     }
     expect(lines).toEqual(["RuntimeError: boom"]);
+  });
+
+  it("logs nothing for a sink nobody wrote to, and keeps working after it ends", () => {
+    const lines: string[] = [];
+    const sink = createLineSink((line) => lines.push(line));
+    sink.end();
+    expect(lines).toEqual([]);
+    sink.write(new Uint8Array([0xc3]));
+    sink.write(new Uint8Array([0xa9, 0x0a]));
+    sink.write(bytes("tail"));
+    sink.end();
+    expect(lines).toEqual(["\u00e9", "tail"]);
   });
 });
