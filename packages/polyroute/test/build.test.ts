@@ -79,6 +79,12 @@ describe("production build", () => {
     expect(built.code).not.toMatch(/_lowerImportBackwardsCompat(?:\$\d+)?\.bind\(/);
   });
 
+  it("looks up the guest's thread once per task when lowering into its memory", () => {
+    // Every realloc call jco wraps goes through a per-instance wrapper instead.
+    expect(built.code).toMatch(/const __polyrouteRealloc\d+_\d+_\d+ = \(\(\) => \{/);
+    expect(built.code).not.toMatch(/\bresult = realloc\d+(?:\$\d+)?\(\.\.\.args\);/);
+  });
+
   it("doesn't record every resource the host creates in a Set that only grows", () => {
     expect(built.code).toMatch(/\._createdReps = /);
     expect(built.code).not.toMatch(/_createdReps\.add\(/);
