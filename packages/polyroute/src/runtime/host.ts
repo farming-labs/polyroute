@@ -56,13 +56,25 @@ function toSafeLength(length: bigint): number {
   return length > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(length);
 }
 
-export function latin1Encode(value: string): Uint8Array {
-  return Uint8Array.from(value, (char) => char.charCodeAt(0) & 0xff);
+export function latin1Encode(value: string): Uint8Array<ArrayBuffer> {
+  // A Uint8Array keeps the low byte of each code unit, as `& 0xff` would.
+  const bytes = new Uint8Array(value.length);
+  for (let index = 0; index < value.length; index++) bytes[index] = value.charCodeAt(index);
+  return bytes;
 }
 
+// `fromCharCode` takes its arguments on the stack, so long values go in chunks.
+const DECODE_CHUNK = 8192;
+
 export function latin1Decode(bytes: Uint8Array): string {
+  if (bytes.length <= DECODE_CHUNK) {
+    return String.fromCharCode.apply(null, bytes as unknown as number[]);
+  }
   let value = "";
-  for (const byte of bytes) value += String.fromCharCode(byte);
+  for (let start = 0; start < bytes.length; start += DECODE_CHUNK) {
+    const chunk = bytes.subarray(start, start + DECODE_CHUNK);
+    value += String.fromCharCode.apply(null, chunk as unknown as number[]);
+  }
   return value;
 }
 
@@ -345,10 +357,12 @@ export interface LineSink extends StreamSink {
  * flushes stderr after every write, which would split a traceback mid-line.
  */
 export function createLineSink(log: (line: string) => void): LineSink {
-  const decoder = new TextDecoder();
+  // Most requests write nothing, so the decoder is made on the first write.
+  let decoder: TextDecoder | undefined;
   let pending = "";
   return {
     write(bytes) {
+      decoder ??= new TextDecoder();
       pending += decoder.decode(bytes, { stream: true });
       let newline = pending.indexOf("\n");
       while (newline !== -1) {
@@ -359,7 +373,7 @@ export function createLineSink(log: (line: string) => void): LineSink {
     },
     flush() {},
     end() {
-      pending += decoder.decode();
+      if (decoder !== undefined) pending += decoder.decode();
       if (pending.length > 0) {
         log(pending);
         pending = "";
@@ -405,6 +419,8 @@ class BodySink implements StreamSink {
 // wasi:http/types
 
 const immutableFields = new WeakSet<Fields>();
+
+let headersToFields: (headers: Headers) => Fields;
 
 function checkName(name: string): string {
   if (!TOKEN.test(name)) throw { tag: "invalid-syntax" } satisfies HeaderError;
@@ -465,8 +481,9 @@ export class Fields {
     this.#entries.push([key, value.slice()]);
   }
 
+  // No method changes a stored value in place, so callers can share them.
   entries(): Array<[string, Uint8Array]> {
-    return this.#entries.map(([name, value]) => [name, value.slice()]);
+    return this.#entries.map(([name, value]) => [name, value]);
   }
 
   clone(): Fields {
@@ -477,6 +494,19 @@ export class Fields {
 
   #ensureMutable(): void {
     if (immutableFields.has(this)) throw { tag: "immutable" } satisfies HeaderError;
+  }
+
+  static {
+    // `Headers` has already lowercased each name and rejected invalid names
+    // and values, including any value with a character above U+00FF, so
+    // checking them again would only repeat its work.
+    headersToFields = (headers) => {
+      const fields = new Fields();
+      headers.forEach((value, name) => {
+        if (!FORBIDDEN_HEADERS.has(name)) fields.#entries.push([name, latin1Encode(value)]);
+      });
+      return fields;
+    };
   }
 }
 
@@ -512,15 +542,11 @@ export class IncomingRequest {
   #body: Uint8Array | undefined;
 
   constructor(init: IncomingRequestInit) {
-    const entries: Array<[string, Uint8Array]> = [];
-    init.headers.forEach((value, name) => {
-      if (!FORBIDDEN_HEADERS.has(name)) entries.push([name, latin1Encode(value)]);
-    });
     this.#method = toMethod(init.method);
     this.#pathWithQuery = init.url.pathname + init.url.search;
     this.#scheme = toScheme(init.url.protocol);
     this.#authority = init.url.host;
-    this.#headers = lockFields(Fields.fromList(entries));
+    this.#headers = lockFields(headersToFields(init.headers));
     this.#body = init.body;
   }
 
