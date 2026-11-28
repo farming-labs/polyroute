@@ -199,7 +199,7 @@ Core Wasm modules aren't components, so polyroute leaves them, and imports with 
 
 | Export                                                     | Value                                                                    |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `default`                                                  | `{ route, fetch }`, where `route` is the file's path                     |
+| `default`                                                  | `{ route, fetch, prepare }`, where `route` is the file's path            |
 | `fetch`                                                    | The fetch handler                                                        |
 | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` | The same fetch handler, for frameworks that look up a handler per method |
 
@@ -227,6 +227,24 @@ polyroute({ instances: "per-request" });
 | `"per-request"`     | One per request | None                   | Instantiating the component, then the handler |
 
 [docs/decisions/0001-reuse-route-instances.md](docs/decisions/0001-reuse-route-instances.md) explains the choice.
+
+### Starting a route before its first request
+
+A route compiles its WebAssembly and starts its instance when its first request arrives, so that request is the slowest. `prepare()` does that work ahead of time. A long-running server can call it for each route before it starts listening:
+
+```ts
+import slug from "./app/api/slug/route.go";
+import stats from "./app/api/stats/route.py";
+
+await Promise.all([slug.prepare(), stats.prepare()]);
+server.listen(3000);
+```
+
+With `"per-request"`, `prepare()` only compiles. On the experimental wasmtime runtime, it loads the addon and the route's machine code, and the instance still starts with the first request. It rejects with the error the first request would get, and a failed attempt isn't kept, so that request tries again.
+
+In-process, prepared routes answered their first request in 17.5 ms (Rust), 24 ms (Go), and 31 ms (Python), against 23, 54, and 56 ms without `prepare()`. A TypeScript route's first request took 13 to 15 ms. Most of what remains is V8 compiling the functions the request runs. Preparing all three took about 55 ms. Each run was a fresh process; medians of 3 runs on an Apple M1 with Node 24.21.0.
+
+Don't prepare routes where an instance starts for a waiting request, as most serverless functions do. The work then happens before that request instead of during it, and for routes that request doesn't use, it's wasted. [docs/decisions/0027-prepare-routes-before-the-first-request.md](docs/decisions/0027-prepare-routes-before-the-first-request.md) has the details.
 
 ## Outbound requests
 
@@ -353,7 +371,7 @@ The deploy is bigger: the example's `dist` is 59 MB with wasmtime against 27 MB 
    - Prebuilt components are read as they are.
 2. [jco](https://github.com/bytecodealliance/jco) transpiles the component into JavaScript bindings and core Wasm modules. polyroute rewrites the bindings so calls into its synchronous host skip jco's async task bookkeeping ([why that's safe](docs/decisions/0002-skip-sync-task-bookkeeping.md)). It also gives each realloc jco calls one wrapper per instance that looks up the guest's thread only when the task changes ([0026](docs/decisions/0026-look-up-realloc-threads-once-per-task.md)). A route that sends requests is transpiled with JSPI, and the rewrite skips the two imports that can suspend (see [Outbound requests](#outbound-requests)). The output is cached by content hash.
 3. The bindings are bundled into your server build, together with polyroute's runtime. The core modules are written to a `polyroute/` folder next to the chunk that loads them, so starting the server doesn't parse any route's WebAssembly. In dev, they're inlined instead.
-4. At runtime, polyroute hosts the component in process with a small in-memory implementation of the WASI 0.2 interfaces an HTTP handler uses. The first request to a route instantiates its component, and later requests reuse that instance. See [Instances](#instances).
+4. At runtime, polyroute hosts the component in process with a small in-memory implementation of the WASI 0.2 interfaces an HTTP handler uses. The first request to a route instantiates its component, unless [`prepare()`](#starting-a-route-before-its-first-request) already has, and later requests reuse that instance. See [Instances](#instances).
 
 ## What a route can use
 

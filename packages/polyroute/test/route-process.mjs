@@ -51,6 +51,9 @@ export function createRouteProcess() {
           name,
           {
             route,
+            async prepare() {
+              await call({ type: "prepare", url, name });
+            },
             async fetch(request) {
               const result = await call({
                 type: "fetch",

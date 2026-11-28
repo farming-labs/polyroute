@@ -85,6 +85,14 @@ export interface WasiHttpHandlerOptions {
 export interface WasiHttpRoute {
   readonly route: string;
   readonly fetch: FetchHandler;
+  /**
+   * Does the work the route's next request would otherwise start with:
+   * compiling its WebAssembly and, for a reused instance, starting that
+   * instance. Resolves at once when an instance is already running or starting.
+   * Rejects with the error that request would get, and a failed attempt isn't
+   * kept, so the request tries again.
+   */
+  readonly prepare: () => Promise<void>;
 }
 
 // Built once: `abort()` without a reason builds a DOMException on every
@@ -288,6 +296,15 @@ export function createWasiHttpHandler(options: WasiHttpHandlerOptions): WasiHttp
     waiting.shift()?.();
   };
 
+  const prepare = async (): Promise<void> => {
+    if (!reuse) {
+      await Promise.all(Object.keys(options.coreModules).map(getCoreModule));
+      return;
+    }
+    if (liveSlots > 0) return;
+    release(await acquire());
+  };
+
   const fetch: FetchHandler = async (request) => {
     const url = new URL(request.url);
     const body =
@@ -346,7 +363,7 @@ export function createWasiHttpHandler(options: WasiHttpHandlerOptions): WasiHttp
     return toWebResponse(route, request.method, result.val);
   };
 
-  return { route, fetch };
+  return { route, fetch, prepare };
 }
 
 function toWebResponse(route: string, method: string, response: OutgoingResponse): Response {

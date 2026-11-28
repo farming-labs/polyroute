@@ -281,6 +281,7 @@ describe("failing closed", () => {
     const machineCode = path.join(files, key!);
     await rename(machineCode, `${machineCode}-moved`);
     try {
+      await expect(counter.prepare()).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
       await expect(counter.fetch(new Request("http://localhost/"))).rejects.toMatchObject({
         code: "RUNTIME_UNAVAILABLE",
         message: expect.stringMatching(
@@ -290,6 +291,7 @@ describe("failing closed", () => {
     } finally {
       await rename(`${machineCode}-moved`, machineCode);
     }
+    await counter.prepare();
     expect(await count(counter)).toBe(1);
   });
 

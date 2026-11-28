@@ -245,6 +245,14 @@ describe("host calls", () => {
     });
   }
 
+  it("prepares a route, and the requests that follow keep its state", async () => {
+    const route = await loadRoute("counter");
+    await route.prepare();
+    await route.prepare();
+    expect(await count(route)).toBe(1);
+    expect(await count(route)).toBe(2);
+  });
+
   it("traps the instance when a host call throws, and the next request gets a new one", async () => {
     const route = await loadRoute("counter");
     expect(await count(route)).toBe(1);
