@@ -260,7 +260,9 @@ export class InputStream {
     const remaining = this.#bytes.length - this.#offset;
     if (remaining === 0) throw closed();
     const size = Math.min(remaining, toSafeLength(length));
-    const chunk = this.#bytes.slice(this.#offset, this.#offset + size);
+    // jco copies the result into the guest's memory before the call returns,
+    // and nothing writes to the body a stream reads, so a view is enough.
+    const chunk = this.#bytes.subarray(this.#offset, this.#offset + size);
     this.#offset += size;
     return chunk;
   }
@@ -298,9 +300,11 @@ export class OutputStream {
     return WRITE_BUDGET;
   }
 
+  // jco copies the bytes a guest writes out of its memory, so the sink can keep
+  // them: nothing else holds them.
   write(contents: Uint8Array): void {
     this.#ensureOpen();
-    this.#sink.write(contents.slice());
+    this.#sink.write(contents);
   }
 
   blockingWriteAndFlush(contents: Uint8Array): void {
@@ -406,6 +410,11 @@ class BodySink implements StreamSink {
   }
 
   bytes(): Uint8Array<ArrayBuffer> {
+    // Most bodies are written in one call.
+    const only = this.chunks.length === 1 ? this.chunks[0]! : undefined;
+    if (only !== undefined && only.buffer instanceof ArrayBuffer) {
+      return only as Uint8Array<ArrayBuffer>;
+    }
     const bytes = new Uint8Array(this.size);
     let offset = 0;
     for (const chunk of this.chunks) {
