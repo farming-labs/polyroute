@@ -12,12 +12,13 @@ import {
   isSupportedVersion,
   parseInterfaceName,
 } from "./interfaces.js";
+import { copyFieldEntriesInOnePass } from "./field-entries.js";
 import { cacheReallocThreadLookup } from "./realloc-calls.js";
 import { skipSyncTaskBookkeeping } from "./sync-imports.js";
 import type { Runtime } from "./plugin.js";
 
 /** Bump when the cached output format or the codegen contract changes. */
-const CACHE_FORMAT = 9;
+const CACHE_FORMAT = 10;
 
 // A route that sends outbound requests waits for responses in these imports.
 // JSPI lets them return a promise: V8 suspends the guest's stack, and resumes
@@ -143,7 +144,8 @@ export async function transpileRoute(
     if (name === "route.js") {
       const source = readJcoDebugOnce(decoder.decode(bytes).replace(COMPONENT_DIRECTIVE, ""));
       const direct = skipSyncTaskBookkeeping(source).bindings;
-      bindings = skipCreatedRepsSet(cacheReallocThreadLookup(direct).bindings);
+      const reallocs = cacheReallocThreadLookup(direct).bindings;
+      bindings = skipCreatedRepsSet(copyFieldEntriesInOnePass(reallocs).bindings);
     } else if (name.endsWith(".wasm")) coreModules[name] = Buffer.from(bytes).toString("base64");
   }
   if (bindings === undefined) {
