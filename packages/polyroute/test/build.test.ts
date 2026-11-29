@@ -97,6 +97,14 @@ describe("production build", () => {
     expect(onePass.length).toBe(entries.length);
   });
 
+  it("copies each byte list a guest passes the host through a view of its memory", () => {
+    // Every route writes its response body through `output-stream.write`.
+    const viaView =
+      built.code.match(/= __polyrouteCopyBytes(?:\$\d+)?\(memory\d+\.buffer, /g) ?? [];
+    expect(viaView.length).toBeGreaterThan(0);
+    expect(built.code).not.toMatch(/\bnew Uint8Array\(memory\d+\.buffer\.slice\(/);
+  });
+
   it("doesn't record every resource the host creates in a Set that only grows", () => {
     expect(built.code).toMatch(/\._createdReps = /);
     expect(built.code).not.toMatch(/_createdReps\.add\(/);
@@ -491,6 +499,23 @@ describe("Go routes", () => {
     const text = await response.text();
     expect(text).toContain("method=DELETE\n");
     expect(text).toContain("body=delete these bytes\n");
+  });
+
+  it("reads a body in many chunks and writes a long one back in many more", async () => {
+    // The SDK reads into a growing buffer and writes 4,096 bytes at a time.
+    const payload = "0123456789abcdef".repeat(5000);
+    const response = await routes.go.fetch(
+      new Request("http://localhost/api/go", { method: "POST", body: payload }),
+    );
+    expect(response.status).toBe(201);
+    const text = await response.text();
+    expect(text.length).toBeGreaterThan(payload.length);
+    expect(text.endsWith(`body=${payload}\n`)).toBe(true);
+  });
+
+  it("keeps each write's bytes when the route reuses its buffer for the next one", async () => {
+    const response = await routes.go.fetch(new Request("http://localhost/api/go?reuse"));
+    expect(await response.text()).toBe("write 0\nwrite 1\nwrite 2\n");
   });
 
   it("turns a panic into ROUTE_TRAPPED that carries the panic message", async () => {
