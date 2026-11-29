@@ -6,11 +6,17 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   GO_SDK_MODULE,
+  GO_SDK_RUNTIME_MODULE,
+  GO_SDK_RUNTIME_VERSION,
   appendGoflag,
   cancelResourceCleanups,
   goflagsSetModfile,
+  holdHostBuffers,
+  holdReallocations,
   prepareGoSdkPatch,
+  preparePatchedGoRuntime,
   preparePatchedGoSdk,
+  rewriteGoRuntime,
   rewriteGoSdk,
 } from "./go-sdk.js";
 import { GO_WASI_VERSION } from "./go.js";
@@ -99,6 +105,48 @@ describe("cancelResourceCleanups", () => {
   });
 });
 
+// wit-bindgen's output for one synchronous import that passes memory both ways.
+const binding = `import (
+	"runtime"
+	"unsafe"
+
+	witRuntime "go.bytecodealliance.org/pkg/wit/runtime"
+)
+
+func (self *Fields) Append(name string, value []uint8) bool {
+	pinner := &runtime.Pinner{}
+	defer pinner.Unpin()
+
+	returnArea := uintptr(witRuntime.Allocate(pinner, 2, 1))
+	utf8 := unsafe.Pointer(unsafe.StringData(name))
+	pinner.Pin(utf8)
+	data := unsafe.Pointer(unsafe.SliceData(value))
+	pinner.Pin(data)
+	wasm_import_method_fields_append((self).Handle(), uintptr(utf8), uint32(len(name)), uintptr(data), uint32(len(value)), returnArea)
+	return *(*uint8)(unsafe.Pointer(returnArea)) == 0
+}
+`;
+
+describe("holdHostBuffers", () => {
+  it("holds a binding's buffers until it returns instead of pinning them", () => {
+    const { source, calls, unmatched } = holdHostBuffers(binding);
+    expect({ calls, unmatched }).toEqual({ calls: 1, unmatched: 0 });
+    expect(source).toContain(
+      "\twitRuntime.EnterImport()\n\tdefer witRuntime.LeaveImport()\n\n\treturnArea := uintptr(witRuntime.AllocateHeld(2, 1))",
+    );
+    expect(source).toContain("witRuntime.Hold(unsafe.Pointer(utf8))");
+    expect(source).toContain("witRuntime.Hold(unsafe.Pointer(data))");
+    // Nothing uses the runtime package anymore, and Go rejects an unused import.
+    expect(source).not.toContain('"runtime"');
+    expect(source).toContain('\t"unsafe"\n');
+  });
+
+  it("reports a use of the pinner it doesn't recognize", () => {
+    const changed = binding.replace("\tpinner.Pin(data)\n", "\tpin(pinner, data)\n");
+    expect(holdHostBuffers(changed).unmatched).toBe(1);
+  });
+});
+
 describe("GOFLAGS", () => {
   it("finds a -modfile the caller already set", () => {
     expect(goflagsSetModfile("-modfile=/tmp/a.mod")).toBe(true);
@@ -136,12 +184,20 @@ describe("the pinned SDK", () => {
     if (workDir !== undefined) await rm(workDir, { recursive: true, force: true });
   });
 
-  it("rewrites every resource in the bindings that register cleanups", async () => {
+  it("rewrites every resource cleanup and every pinned WASIp2 binding", async () => {
     const { files, reason } = await rewriteGoSdk(moduleDir);
     expect(reason).toBeUndefined();
-    expect(files.size).toBe(12);
+    expect(files.size).toBe(24);
     const http = files.get("imports/wasi_http_0_2_8_types/wit_bindings.go")!;
     expect(http.split("self.cleanup.Stop()").length - 1).toBe(22);
+    expect(http).toContain("witRuntime.AllocateHeld(");
+    let held = 0;
+    for (const [name, source] of files) {
+      if (!/^imports\/\w+_0_2_8_\w+\//.test(name)) continue;
+      expect(source, name).not.toMatch(/\bpinner\b/);
+      held += source.split("witRuntime.EnterImport()").length - 1;
+    }
+    expect(held).toBe(132);
   });
 
   it("writes one patched copy and reuses it", async () => {
@@ -170,6 +226,14 @@ describe("the pinned SDK", () => {
     });
   });
 
+  it("leaves WASIp3 bindings pinned, since the host keeps their buffers across calls", async () => {
+    const { files } = await rewriteGoSdk(moduleDir);
+    const http = files.get("imports/wasi_http_0_3_0_types/wit_bindings.go")!;
+    expect(http).toContain("self.cleanup.Stop()");
+    expect(http).toContain("pinner := &runtime.Pinner{}");
+    expect(http).not.toContain("witRuntime.EnterImport()");
+  });
+
   it("builds through a temporary go.mod that replaces the SDK, then removes it", async () => {
     const patch = await prepareGoSdkPatch({
       routeDir: echoDir,
@@ -188,7 +252,9 @@ describe("the pinned SDK", () => {
     expect(goMod.startsWith((await readFile(path.join(echoDir, "go.mod"), "utf8")).trimEnd())).toBe(
       true,
     );
-    expect(goMod).toMatch(/\nreplace go\.bytecodealliance\.org\/wasi => ".+"\n$/);
+    expect(goMod).toMatch(
+      /\nreplace go\.bytecodealliance\.org\/wasi => ".+"\n\nreplace go\.bytecodealliance\.org\/pkg => ".+"\n$/,
+    );
     expect(existsSync(modfile.replace(/\.mod$/, ".sum"))).toBe(true);
     await patch.dispose();
     expect(existsSync(modfile)).toBe(false);
@@ -223,5 +289,83 @@ describe("the pinned SDK", () => {
     expect(
       await prepareGoSdkPatch({ ...input, routeDir: replaced, version: GO_WASI_VERSION }),
     ).toEqual({ patched: false, reason: `go.mod replaces ${GO_SDK_MODULE}` });
+  });
+
+  it("leaves the build alone when the caller chose the runtime module", async () => {
+    const input = {
+      workDir,
+      cacheDir: path.join(workDir, "cache"),
+      version: GO_WASI_VERSION,
+      missing,
+    };
+    const download = await runTool(
+      "go",
+      ["mod", "download", "-json", `${GO_SDK_RUNTIME_MODULE}@${GO_SDK_RUNTIME_VERSION}`],
+      { cwd: echoDir, missing },
+    );
+    expect(download.exitCode, download.stderr).toBe(0);
+    const runtimeDir = (JSON.parse(download.stdout) as { Dir: string }).Dir;
+    const replaced = path.join(workDir, "replaced-runtime");
+    await cp(echoDir, replaced, { recursive: true });
+    await appendFile(
+      path.join(replaced, "go.mod"),
+      `\nreplace ${GO_SDK_RUNTIME_MODULE} => ${JSON.stringify(runtimeDir)}\n`,
+    );
+    expect(await prepareGoSdkPatch({ ...input, routeDir: replaced })).toEqual({
+      patched: false,
+      reason: `go.mod replaces ${GO_SDK_RUNTIME_MODULE}`,
+    });
+  });
+});
+
+describe("the pinned runtime module", () => {
+  let workDir: string;
+  let moduleDir: string;
+
+  beforeAll(async () => {
+    workDir = await mkdtemp(path.join(tmpdir(), "polyroute-go-runtime-"));
+    const download = await runTool(
+      "go",
+      ["mod", "download", "-json", `${GO_SDK_RUNTIME_MODULE}@${GO_SDK_RUNTIME_VERSION}`],
+      { cwd: echoDir, missing },
+    );
+    expect(download.exitCode, download.stderr).toBe(0);
+    moduleDir = (JSON.parse(download.stdout) as { Dir: string }).Dir;
+  });
+
+  afterAll(async () => {
+    if (workDir !== undefined) await rm(workDir, { recursive: true, force: true });
+  });
+
+  it("holds what cabi_realloc allocates while a binding is in progress", async () => {
+    const { files, reason } = await rewriteGoRuntime(moduleDir);
+    expect(reason).toBeUndefined();
+    const source = files.get("wit/runtime/runtime.go")!;
+    expect(source).toContain("func AllocateHeld(size, align uintptr) unsafe.Pointer {");
+    expect(source).toContain(
+      "\t\tif importsInFlight > 0 {\n\t\t\tpointer = AllocateHeld(newSize, align)\n\t\t} else {\n\t\t\tpointer = Allocate(&pinner, newSize, align)\n\t\t}\n",
+    );
+  });
+
+  it("doesn't patch a runtime it doesn't recognize", async () => {
+    expect(holdReallocations("package runtime\n")).toBeUndefined();
+    const copy = path.join(workDir, "changed");
+    await cp(moduleDir, copy, { recursive: true });
+    await makeWritable(copy);
+    await appendFile(path.join(copy, "wit/runtime/runtime.go"), "\n// changed\n");
+    expect(await preparePatchedGoRuntime(copy, path.join(workDir, "changed-cache"))).toEqual({
+      reason: "the runtime module isn't the one polyroute knows",
+    });
+  });
+
+  it("writes one patched copy and reuses it", async () => {
+    const cacheDir = path.join(workDir, "cache");
+    const first = await preparePatchedGoRuntime(moduleDir, cacheDir);
+    expect(first).toHaveProperty("dir");
+    const { dir } = first as { dir: string };
+    expect(await readFile(path.join(dir, "wit/runtime/runtime.go"), "utf8")).toContain(
+      "func EnterImport() {",
+    );
+    expect(await preparePatchedGoRuntime(moduleDir, cacheDir)).toEqual({ dir });
   });
 });

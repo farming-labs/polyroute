@@ -148,17 +148,120 @@ export function cancelResourceCleanups(source: string): CleanupRewrite {
   return { source: patched, registrations, rewritten };
 }
 
+/** The module with the SDK's `cabi_realloc`, which polyroute patches along with the SDK. */
+export const GO_SDK_RUNTIME_MODULE = "go.bytecodealliance.org/pkg";
+/** The version `go.bytecodealliance.org/wasi` at `GO_WASI_VERSION` requires. */
+export const GO_SDK_RUNTIME_VERSION = "v0.4.1";
+
+// The bindings for synchronous WASIp2 imports. Each call finishes before it
+// returns, so the host never keeps a pointer into the guest past the call.
+// WASIp3's streams and futures keep buffers across calls, so they keep pins.
+const SYNC_IMPORT_BINDINGS = /^imports\/\w+_0_2_8_\w+\/wit_bindings\.go$/;
+const CALL_PINNER = "\tpinner := &runtime.Pinner{}\n\tdefer pinner.Unpin()\n";
+
+export interface HoldRewrite {
+  source: string;
+  /** Bindings that now hold their buffers instead of pinning them. */
+  calls: number;
+  /** Uses of `pinner` the rewrite doesn't recognize. Zero when every one matched. */
+  unmatched: number;
+}
+
+/**
+ * Makes each binding in one file of synchronous imports hold the memory it
+ * shares with the host instead of pinning it. Pinning a Go object adds a
+ * record to its memory span, and unpinning removes it. Go's collector doesn't
+ * move heap objects, so keeping a buffer reachable is enough to keep it where
+ * the host reads or writes it. See ADR 0029.
+ */
+export function holdHostBuffers(source: string): HoldRewrite {
+  const calls = source.split(CALL_PINNER).length - 1;
+  let patched = source
+    .replaceAll(CALL_PINNER, "\twitRuntime.EnterImport()\n\tdefer witRuntime.LeaveImport()\n")
+    .replaceAll("witRuntime.Allocate(pinner, ", "witRuntime.AllocateHeld(")
+    .replace(/\bpinner\.Pin\((\w+)\)/g, "witRuntime.Hold(unsafe.Pointer($1))");
+  const unmatched = patched.match(/\bpinner\b/g)?.length ?? 0;
+  if (!/\bruntime\./.test(patched)) patched = patched.replace('\t"runtime"\n', "");
+  return { source: patched, calls, unmatched };
+}
+
+const RUNTIME_FILE = "wit/runtime/runtime.go";
+const ALLOCATE_RAW = "func allocateRaw(size, align uintptr) unsafe.Pointer {";
+const REALLOC_ALLOCATE = "\t\tpointer := Allocate(&pinner, newSize, align)\n";
+
+const HELD_ALLOCATIONS = `// polyroute: the WASIp2 bindings hold the memory they share with the host
+// while any binding is in progress, instead of pinning each buffer. A binding
+// that has returned refers to its buffers through the strings and slices it
+// lifted, which keep them alive like any Go value. A binding that's still
+// lifting may be parked by the collector while another one runs, so nothing is
+// let go until none is in progress.
+var importsInFlight int
+var held []unsafe.Pointer
+
+func EnterImport() {
+	importsInFlight++
+}
+
+func LeaveImport() {
+	importsInFlight--
+	if importsInFlight == 0 {
+		clear(held)
+		held = held[:0]
+	}
+}
+
+func AllocateHeld(size, align uintptr) unsafe.Pointer {
+	pointer := allocateRaw(size, align)
+	if pointer != nil {
+		held = append(held, pointer)
+	}
+	return pointer
+}
+
+func Hold(pointer unsafe.Pointer) {
+	held = append(held, pointer)
+}
+
+`;
+
+// The host only calls `cabi_realloc` while a binding is in progress, except
+// to pass arguments to an export. No WASIp2 export polyroute uses takes any
+// that need memory, but one that did would keep the stock pin.
+const HELD_REALLOC = `		var pointer unsafe.Pointer
+		if importsInFlight > 0 {
+			pointer = AllocateHeld(newSize, align)
+		} else {
+			pointer = Allocate(&pinner, newSize, align)
+		}
+`;
+
+/** Makes the runtime's `cabi_realloc` hold what it allocates during a binding. */
+export function holdReallocations(source: string): string | undefined {
+  if (source.split(ALLOCATE_RAW).length !== 2 || source.split(REALLOC_ALLOCATE).length !== 2) {
+    return undefined;
+  }
+  return source
+    .replace(ALLOCATE_RAW, `${HELD_ALLOCATIONS}${ALLOCATE_RAW}`)
+    .replace(REALLOC_ALLOCATE, HELD_REALLOC);
+}
+
 /**
  * SHA-256 over the files of `go.bytecodealliance.org/wasi` at
- * `GO_WASI_VERSION` that register cleanups, before and after the rewrite.
- * Both are taken over each file's slash-separated path in the module and its
- * contents, in path order. A module that doesn't hash to the first isn't
- * patched, and a rewrite that doesn't hash to the second isn't used.
+ * `GO_WASI_VERSION` that the rewrites change, before and after them. Both are
+ * taken over each file's slash-separated path in the module and its contents,
+ * in path order. A module that doesn't hash to the first isn't patched, and a
+ * rewrite that doesn't hash to the second isn't used.
  */
 export const GO_SDK_BINDINGS_DIGEST =
-  "c4ab377f765029a7826eb967065c13e8c998ef49195f2dc4044b7a2182a67542";
+  "6bd9c47fdc2294a07434265b3ec4c3146976dd157f6a4df4d3c29620b18df218";
 export const GO_SDK_PATCHED_DIGEST =
-  "d1f441b4c3a4b13a3d49f1c721aef5a1775de66c33a1e07173fe79dd0cefbfac";
+  "f21f6233f3a77b5a5687a5ac964755a0d94f5ff1487f29ee9636e7ec4f5fdb0f";
+
+/** The same pair for `wit/runtime/runtime.go` in `GO_SDK_RUNTIME_MODULE`. */
+export const GO_SDK_RUNTIME_DIGEST =
+  "64a5b9596b3dce88068e3b525808a455f993d9533fb33531dc4009521947dd37";
+export const GO_SDK_RUNTIME_PATCHED_DIGEST =
+  "13781ab34e099c5434eba1b9dc9c6a2824008dbea3106d111650a929e4da188a";
 
 export function digestFiles(files: ReadonlyMap<string, string>): string {
   const hash = createHash("sha256");
@@ -178,7 +281,10 @@ async function listFiles(dir: string, prefix = ""): Promise<string[]> {
   return files;
 }
 
-/** Reads the module's bindings files that register cleanups and rewrites them. */
+/**
+ * Reads the module's bindings files that register cleanups or pin memory for
+ * synchronous imports, and rewrites them.
+ */
 export async function rewriteGoSdk(
   moduleDir: string,
 ): Promise<{ files: Map<string, string>; reason?: string }> {
@@ -187,13 +293,29 @@ export async function rewriteGoSdk(
   for (const name of await listFiles(moduleDir)) {
     if (!name.endsWith(".go")) continue;
     const source = await readFile(path.join(moduleDir, ...name.split("/")), "utf8");
-    if (!source.includes(CLEANUP_CALL)) continue;
+    const cleans = source.includes(CLEANUP_CALL);
+    const pins = SYNC_IMPORT_BINDINGS.test(name) && /\bpinner\b/.test(source);
+    if (!cleans && !pins) continue;
     original.set(name, source);
-    const rewrite = cancelResourceCleanups(source);
-    if (rewrite.rewritten !== rewrite.registrations) {
-      return { files: patched, reason: `\`${name}\` has a cleanup the rewrite doesn't match` };
+    let rewritten = source;
+    if (cleans) {
+      const rewrite = cancelResourceCleanups(rewritten);
+      if (rewrite.rewritten !== rewrite.registrations) {
+        return { files: patched, reason: `\`${name}\` has a cleanup the rewrite doesn't match` };
+      }
+      rewritten = rewrite.source;
     }
-    patched.set(name, rewrite.source);
+    if (pins) {
+      const rewrite = holdHostBuffers(rewritten);
+      if (rewrite.unmatched !== 0) {
+        return {
+          files: patched,
+          reason: `\`${name}\` pins memory in a way the rewrite doesn't match`,
+        };
+      }
+      rewritten = rewrite.source;
+    }
+    patched.set(name, rewritten);
   }
   if (digestFiles(original) !== GO_SDK_BINDINGS_DIGEST) {
     return { files: patched, reason: "the module's bindings aren't the ones polyroute knows" };
@@ -202,6 +324,26 @@ export async function rewriteGoSdk(
     return { files: patched, reason: "the rewrite didn't produce the expected bindings" };
   }
   return { files: patched };
+}
+
+/** Reads the runtime module's `cabi_realloc` file and rewrites it. */
+export async function rewriteGoRuntime(
+  moduleDir: string,
+): Promise<{ files: Map<string, string>; reason?: string }> {
+  const files = new Map<string, string>();
+  const file = path.join(moduleDir, ...RUNTIME_FILE.split("/"));
+  if (!existsSync(file)) return { files, reason: `the runtime module has no \`${RUNTIME_FILE}\`` };
+  const source = await readFile(file, "utf8");
+  if (digestFiles(new Map([[RUNTIME_FILE, source]])) !== GO_SDK_RUNTIME_DIGEST) {
+    return { files, reason: "the runtime module isn't the one polyroute knows" };
+  }
+  const rewritten = holdReallocations(source);
+  if (rewritten === undefined) return { files, reason: "the runtime rewrite doesn't match" };
+  files.set(RUNTIME_FILE, rewritten);
+  if (digestFiles(files) !== GO_SDK_RUNTIME_PATCHED_DIGEST) {
+    return { files, reason: "the runtime rewrite didn't produce the expected file" };
+  }
+  return { files };
 }
 
 const COMPLETE = ".polyroute-complete";
@@ -220,13 +362,30 @@ async function copyModule(from: string, to: string): Promise<void> {
  * Returns a patched copy of the SDK in `cacheDir`, writing it first if it
  * isn't there yet, or the reason it can't patch this module.
  */
-export async function preparePatchedGoSdk(
+export function preparePatchedGoSdk(
   moduleDir: string,
   cacheDir: string,
 ): Promise<{ dir: string } | { reason: string }> {
   const dir = path.join(cacheDir, "go", "sdk", GO_SDK_PATCHED_DIGEST.slice(0, 16));
+  return preparePatchedModule(moduleDir, dir, rewriteGoSdk);
+}
+
+/** The same for the runtime module the SDK depends on. */
+export function preparePatchedGoRuntime(
+  moduleDir: string,
+  cacheDir: string,
+): Promise<{ dir: string } | { reason: string }> {
+  const dir = path.join(cacheDir, "go", "runtime", GO_SDK_RUNTIME_PATCHED_DIGEST.slice(0, 16));
+  return preparePatchedModule(moduleDir, dir, rewriteGoRuntime);
+}
+
+async function preparePatchedModule(
+  moduleDir: string,
+  dir: string,
+  rewrite: (moduleDir: string) => Promise<{ files: Map<string, string>; reason?: string }>,
+): Promise<{ dir: string } | { reason: string }> {
   if (existsSync(path.join(dir, COMPLETE))) return { dir };
-  const { files, reason } = await rewriteGoSdk(moduleDir);
+  const { files, reason } = await rewrite(moduleDir);
   if (reason !== undefined) return { reason };
   // Another build may write the same copy at once, so each writes its own
   // directory and moves it into place.
@@ -288,11 +447,28 @@ interface GoModule {
   Replace?: unknown;
 }
 
+async function findModule(
+  routeDir: string,
+  name: string,
+  version: string,
+  missing: string,
+): Promise<{ dir: string } | { reason: string }> {
+  const listed = await runTool("go", ["list", "-m", "-json", name], { cwd: routeDir, missing });
+  if (listed.exitCode !== 0) return { reason: `the route doesn't use ${name}` };
+  const module = JSON.parse(listed.stdout) as GoModule;
+  if (module.Replace != null) return { reason: `go.mod replaces ${name}` };
+  if (module.Version !== version || module.Dir === undefined) {
+    return { reason: `the route uses ${name} ${module.Version}` };
+  }
+  return { dir: module.Dir };
+}
+
 /**
- * Builds the route against the patched SDK through a copy of its go.mod that
- * replaces the module, passed with `-modfile`. The route's own files aren't
- * changed. Anything other than the pinned SDK version, used straight from the
- * module cache, builds as is.
+ * Builds the route against the patched SDK and its patched runtime module
+ * through a copy of its go.mod that replaces both, passed with `-modfile`. The
+ * route's own files aren't changed. The SDK's bindings call the patched
+ * runtime, so both are patched or neither is. Anything other than the pinned
+ * versions, used straight from the module cache, builds as is.
  */
 export async function prepareGoSdkPatch({
   routeDir,
@@ -306,20 +482,20 @@ export async function prepareGoSdkPatch({
   if (existsSync(path.join(routeDir, "vendor"))) {
     return { patched: false, reason: "the route vendors its modules" };
   }
-  const listed = await runTool("go", ["list", "-m", "-json", GO_SDK_MODULE], {
-    cwd: routeDir,
+  const sdkModule = await findModule(routeDir, GO_SDK_MODULE, version, missing);
+  if ("reason" in sdkModule) return { patched: false, reason: sdkModule.reason };
+  const runtimeModule = await findModule(
+    routeDir,
+    GO_SDK_RUNTIME_MODULE,
+    GO_SDK_RUNTIME_VERSION,
     missing,
-  });
-  if (listed.exitCode !== 0)
-    return { patched: false, reason: `the route doesn't use ${GO_SDK_MODULE}` };
-  const module = JSON.parse(listed.stdout) as GoModule;
-  if (module.Replace != null) return { patched: false, reason: `go.mod replaces ${GO_SDK_MODULE}` };
-  if (module.Version !== version || module.Dir === undefined) {
-    return { patched: false, reason: `the route uses ${GO_SDK_MODULE} ${module.Version}` };
-  }
+  );
+  if ("reason" in runtimeModule) return { patched: false, reason: runtimeModule.reason };
 
-  const sdk = await preparePatchedGoSdk(module.Dir, cacheDir);
+  const sdk = await preparePatchedGoSdk(sdkModule.dir, cacheDir);
   if ("reason" in sdk) return { patched: false, reason: sdk.reason };
+  const runtime = await preparePatchedGoRuntime(runtimeModule.dir, cacheDir);
+  if ("reason" in runtime) return { patched: false, reason: runtime.reason };
 
   const modfile = path.join(workDir, `route-${randomUUID()}.mod`);
   const sumfile = `${modfile.slice(0, -".mod".length)}.sum`;
@@ -330,7 +506,7 @@ export async function prepareGoSdkPatch({
   // A quoted path is valid go.mod syntax on every platform, Windows included.
   await writeFile(
     modfile,
-    `${goMod.trimEnd()}\n\nreplace ${GO_SDK_MODULE} => ${JSON.stringify(sdk.dir)}\n`,
+    `${goMod.trimEnd()}\n\nreplace ${GO_SDK_MODULE} => ${JSON.stringify(sdk.dir)}\n\nreplace ${GO_SDK_RUNTIME_MODULE} => ${JSON.stringify(runtime.dir)}\n`,
   );
   const goSum = path.join(routeDir, "go.sum");
   if (existsSync(goSum)) await copyFile(goSum, sumfile);

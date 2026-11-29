@@ -16,7 +16,9 @@ export const GO_WASI_VERSION = "v0.1.3-0.20261119173204-d97e27847973";
  * `cabi_realloc` in `go.bytecodealliance.org/pkg` v0.4.1 pins every buffer the
  * host allocates in the guest, such as the strings and lists an import returns,
  * and the generated bindings never unpin them. So an instance's memory grows
- * with every request, and each new pin costs more than the last.
+ * with every request, and each new pin costs more than the last. The patched
+ * runtime holds those buffers only while a binding is in progress (ADR 0029),
+ * but a route that builds against the stock SDK still pins them.
  */
 export const GO_REQUESTS_PER_INSTANCE = 1000;
 
@@ -78,9 +80,10 @@ export async function buildGoRoute({
     );
   }
 
-  // The pinned SDK's bindings never cancel a resource's cleanup, which makes
-  // every request slower than the last until the instance is replaced. The
-  // build uses a patched copy; see `go-sdk.ts`.
+  // The pinned SDK's bindings never cancel a resource's cleanup, and its
+  // runtime pins every buffer the host writes, so each request is slower than
+  // the last until the instance is replaced. The build uses patched copies;
+  // see `go-sdk.ts`.
   const sdk = await prepareGoSdkPatch({
     routeDir,
     workDir: outDir,
