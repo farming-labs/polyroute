@@ -8,6 +8,8 @@ process.on("message", async ({ id, type, url, name, request }) => {
       value = Object.entries(routes)
         .filter(([, route]) => typeof route?.fetch === "function")
         .map(([name, route]) => [name, route.route]);
+    } else if (type === "prepare") {
+      value = await routes[name].prepare();
     } else {
       const response = await routes[name].fetch(new Request(request.url, request));
       value = {

@@ -188,5 +188,11 @@ export function createWasmtimeHandler(options: WasmtimeHandlerOptions): WasiHttp
     return createResponse(route, request.method, result.status, responseHeaders, result.body);
   };
 
-  return { route, fetch };
+  // The addon's routes start their instances on the first request, so this
+  // loads the addon and the route's machine code, and stops there.
+  const prepare = async (): Promise<void> => {
+    load();
+  };
+
+  return { route, fetch, prepare };
 }
