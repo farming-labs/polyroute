@@ -129,6 +129,37 @@ describe.each([
     }
   });
 
+  it("replaces an instance once it has sent 32 MiB", async () => {
+    // componentize-py leaks every body a route sends, so a reused instance is
+    // replaced before its memory grows far.
+    const served: number[] = [];
+    for (let index = 0; index < 70; index++) {
+      const response = await route.fetch(new Request("http://localhost/?case=mebibyte"));
+      expect((await response.arrayBuffer()).byteLength).toBe(1 << 20);
+      served.push(Number(response.headers.get("x-served")));
+    }
+    if (instances === "per-request") {
+      expect(new Set(served)).toEqual(new Set([1]));
+      return;
+    }
+    const replaced = served.flatMap((count, index) =>
+      index > 0 && count < served[index - 1]! ? [index] : [],
+    );
+    expect(replaced.length).toBeGreaterThan(0);
+    // The first instance may have served earlier tests. Each one after it
+    // serves 32 of these responses, the 32nd taking it past 32 MiB, so 70
+    // requests see at least one whole instance.
+    for (const [from, to] of replaced.map((start, i) => [
+      start,
+      replaced[i + 1] ?? served.length,
+    ])) {
+      expect(served.slice(from!, to)).toEqual(
+        Array.from({ length: to! - from! }, (_, offset) => offset + 1),
+      );
+      if (to !== served.length) expect(to! - from!).toBe(32);
+    }
+  });
+
   it("reads a request's headers and body when the handler first uses them", async () => {
     const response = await route.fetch(
       new Request("http://localhost/?case=unread", {

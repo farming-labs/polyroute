@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -42,6 +43,7 @@ pub async fn send(
     callback: Option<Arc<OutboundCallback>>,
     request: http::Request<WasiBody>,
     options: Option<RequestOptions>,
+    sent: &AtomicU64,
 ) -> Result<http::Response<WasiBody>, Error> {
     let callback = callback.ok_or(Error::HttpRequestDenied)?;
     let (parts, body) = request.into_parts();
@@ -51,11 +53,14 @@ pub async fn send(
         .iter()
         .flat_map(|(name, value)| [name.to_string(), latin1_string(value.as_bytes())])
         .collect();
+    let body = body.collect().await?.to_bytes();
+    let header_bytes: usize = parts.headers.values().map(|value| value.len()).sum();
+    sent.fetch_add((header_bytes + body.len()) as u64, Ordering::Relaxed);
     let request = OutboundRequest {
         method: parts.method.to_string(),
         url: parts.uri.to_string(),
         headers,
-        body: body.collect().await?.to_bytes().to_vec().into(),
+        body: body.to_vec().into(),
         connect_timeout_ns: options
             .connect_timeout
             .map(|value| value.as_nanos().to_string()),

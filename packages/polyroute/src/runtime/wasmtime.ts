@@ -7,6 +7,7 @@ import { createNativeOutbound } from "./wasmtime-outbound.js";
 import {
   STDERR_TAIL_LINES,
   assertFinalStatus,
+  assertInstanceLimit,
   createResponse,
   errorCodeError,
   noResponseError,
@@ -44,7 +45,7 @@ interface AddonRoute {
 interface Addon {
   Route: new (
     path: string,
-    options: { perRequest: boolean; requestsPerInstance: number },
+    options: { perRequest: boolean; requestsPerInstance: number; sentBytesPerInstance: number },
   ) => AddonRoute;
 }
 
@@ -61,6 +62,12 @@ export interface WasmtimeHandlerOptions {
   instances?: InstanceMode;
   /** Replaces a reused instance after this many requests. Defaults to no limit. */
   requestsPerInstance?: number;
+  /**
+   * Replaces a reused instance once it has sent this many bytes, counting the
+   * header values and bodies of its responses and of the requests it sends.
+   * Defaults to no limit.
+   */
+  sentBytesPerInstance?: number;
   /** Only set for components that import outbound HTTP. */
   outbound?: OutboundOptions;
 }
@@ -95,16 +102,9 @@ function logLines(bytes: Uint8Array, log: (line: string) => void): string[] {
  * on native workers so the JavaScript HTTP host can make progress while they wait.
  */
 export function createWasmtimeHandler(options: WasmtimeHandlerOptions): WasiHttpRoute {
-  const { route, requestsPerInstance = Infinity } = options;
-  if (
-    requestsPerInstance !== Infinity &&
-    !(Number.isInteger(requestsPerInstance) && requestsPerInstance > 0)
-  ) {
-    throw new PolyrouteError(
-      "INVALID_OPTIONS",
-      `\`requestsPerInstance\` must be a positive integer, but it's ${String(requestsPerInstance)}.`,
-    );
-  }
+  const { route, requestsPerInstance = Infinity, sentBytesPerInstance = Infinity } = options;
+  assertInstanceLimit("requestsPerInstance", requestsPerInstance);
+  assertInstanceLimit("sentBytesPerInstance", sentBytesPerInstance);
   const perRequest = (options.instances ?? "reuse") === "per-request";
   const policy =
     options.outbound === undefined ? undefined : createOutboundPolicy(options.outbound);
@@ -125,6 +125,7 @@ export function createWasmtimeHandler(options: WasmtimeHandlerOptions): WasiHttp
       loaded = new addon.Route(fileURLToPath(options.component), {
         perRequest,
         requestsPerInstance: requestsPerInstance === Infinity ? 0 : requestsPerInstance,
+        sentBytesPerInstance: sentBytesPerInstance === Infinity ? 0 : sentBytesPerInstance,
       });
     } catch (error) {
       throw unavailable(options, `its machine code didn't load (${describe(error)}).`, error);

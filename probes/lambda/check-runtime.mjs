@@ -177,6 +177,7 @@ async function fixture(key, options, fn) {
   const host = await start({
     component: fixtures[key].component,
     requestsPerInstance: key.startsWith("go/") ? 1000 : 0,
+    sentBytesPerInstance: key.startsWith("python/") ? 32 * 1024 * 1024 : 0,
     ...options,
   });
   try {

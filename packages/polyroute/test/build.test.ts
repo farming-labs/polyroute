@@ -610,23 +610,26 @@ describe("build-time checks", () => {
     );
   });
 
-  it("rejects a `requestsPerInstance` that isn't a positive integer", () => {
-    for (const requestsPerInstance of [0, 1.5, Number.NaN]) {
-      expect(() =>
-        createWasiHttpHandler({
-          route: "route.go",
-          instantiate: () => Promise.reject(new Error("unused")),
-          coreModules: {},
-          requestsPerInstance,
-        }),
-      ).toThrow(
-        expect.objectContaining({
-          code: "INVALID_OPTIONS",
-          message: `\`requestsPerInstance\` must be a positive integer, but it's ${requestsPerInstance}.`,
-        }),
-      );
-    }
-  });
+  it.each(["requestsPerInstance", "sentBytesPerInstance"] as const)(
+    "rejects a `%s` that isn't a positive integer",
+    (name) => {
+      for (const value of [0, 1.5, Number.NaN]) {
+        expect(() =>
+          createWasiHttpHandler({
+            route: "route.go",
+            instantiate: () => Promise.reject(new Error("unused")),
+            coreModules: {},
+            [name]: value,
+          }),
+        ).toThrow(
+          expect.objectContaining({
+            code: "INVALID_OPTIONS",
+            message: `\`${name}\` must be a positive integer, but it's ${value}.`,
+          }),
+        );
+      }
+    },
+  );
 
   it("rejects a .rs route imported from browser code", async () => {
     await expect(buildClientEntry("server-entry.ts", path.join(outDir, "client"))).rejects.toThrow(

@@ -6,11 +6,16 @@ class Status(int):
 
 
 _retained = None
+_served = 0
 _kept = None
 
 
 def GET(request: Request) -> Response:
+    global _served
+    _served += 1
     case = request.query.get("case", "default")
+    if case == "mebibyte":
+        return Response(bytes(1 << 20), headers={"x-served": str(_served)})
     if case == "request":
         return Response.json({
             "method": request.method,

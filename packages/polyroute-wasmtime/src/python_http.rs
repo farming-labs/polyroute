@@ -220,16 +220,20 @@ mod tests {
             )?;
             assert!(host.table.is_empty());
             let response = response.lock().unwrap().take().unwrap().unwrap();
-            let (status, headers, body) = crate::collect(response).unwrap();
-            assert_eq!(status, 201);
+            let collected = crate::collect(response).unwrap();
+            assert_eq!(collected.status, 201);
             assert_eq!(
-                headers
+                collected
+                    .headers
                     .iter()
                     .filter(|value| value.as_str() == "set-cookie")
                     .count(),
                 2
             );
-            assert_eq!(body, payload);
+            // The header values and the body, which componentize-py leaks.
+            let header_values = payload.len().to_string().len() + "a=1".len() + "b=2".len();
+            assert_eq!(collected.sent, (header_values + payload.len()) as u64);
+            assert_eq!(collected.body, payload);
         }
         Ok(())
     }

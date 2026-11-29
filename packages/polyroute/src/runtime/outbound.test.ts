@@ -224,7 +224,7 @@ describe("wasi:http/outgoing-handler", () => {
     const outbound: OutboundContext | undefined =
       allow === undefined
         ? undefined
-        : { policy: createOutboundPolicy({ allow }), signal: undefined };
+        : { policy: createOutboundPolicy({ allow }), signal: undefined, sentBytes: 0 };
     const imports = createImports({ stdout: sink, stderr: sink, outbound });
     return imports["wasi:http/outgoing-handler"].handle as Handle;
   }

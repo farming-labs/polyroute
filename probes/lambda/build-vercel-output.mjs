@@ -93,6 +93,7 @@ for (const route of routes) {
   const manifest = {
     component: "route.cwasm.zst",
     requestsPerInstance: route.native.endsWith(".go") ? 1000 : 0,
+    sentBytesPerInstance: route.native.endsWith(".py") ? 32 * 1024 * 1024 : 0,
   };
   await write(path.join(native, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
   // The same settings Vercel's Rust builder emits for a `vercel_runtime` function.

@@ -10,6 +10,8 @@ struct Manifest {
     per_request: bool,
     #[serde(default)]
     requests_per_instance: u32,
+    #[serde(default)]
+    sent_bytes_per_instance: u64,
     outbound_allow: Option<Vec<String>>,
     authority: Option<String>,
     /// Adds a `Server-Timing` header with each phase's duration. For provider
@@ -288,6 +290,7 @@ impl NativeRoute {
                 pre,
                 per_request: manifest.per_request,
                 requests_per_instance: manifest.requests_per_instance,
+                sent_bytes_per_instance: manifest.sent_bytes_per_instance,
                 slot: None,
                 stdout: Capture::default(),
                 stderr: Capture::default(),

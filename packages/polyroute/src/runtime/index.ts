@@ -6,6 +6,7 @@ import {
   createLineSink,
   latin1Decode,
   readOutgoingResponse,
+  sentByteLength,
   type ErrorCode,
   type HostImports,
   type LineSink,
@@ -18,6 +19,7 @@ import { createOutboundPolicy, type OutboundOptions, type OutboundPolicy } from 
 import {
   STDERR_TAIL_LINES,
   assertFinalStatus,
+  assertInstanceLimit,
   createResponse,
   errorCodeError,
   noResponseError,
@@ -74,6 +76,12 @@ export interface WasiHttpHandlerOptions {
    * guests whose memory grows with every request. Defaults to no limit.
    */
   requestsPerInstance?: number;
+  /**
+   * Replaces a reused instance once it has sent this many bytes, counting the
+   * header values and bodies of its responses and of the requests it sends, for
+   * guests whose bindings leak what they send. Defaults to no limit.
+   */
+  sentBytesPerInstance?: number;
   /**
    * Hosts the route may send HTTP requests to. Set only for a route that
    * imports `wasi:http/outgoing-handler` and was transpiled with JSPI, whose
@@ -173,6 +181,8 @@ interface Slot {
   stderr: Relay;
   outbound: OutboundContext | undefined;
   served: number;
+  /** Bytes of responses the instance has sent. Its outbound requests count on `outbound`. */
+  sent: number;
   retired: boolean;
 }
 
@@ -194,16 +204,9 @@ function compile(bytes: BufferSource): Promise<WebAssembly.Module> {
  * See {@link InstanceMode} for how requests share instances.
  */
 export function createWasiHttpHandler(options: WasiHttpHandlerOptions): WasiHttpRoute {
-  const { route, requestsPerInstance = Infinity } = options;
-  if (
-    requestsPerInstance !== Infinity &&
-    !(Number.isInteger(requestsPerInstance) && requestsPerInstance > 0)
-  ) {
-    throw new PolyrouteError(
-      "INVALID_OPTIONS",
-      `\`requestsPerInstance\` must be a positive integer, but it's ${String(requestsPerInstance)}.`,
-    );
-  }
+  const { route, requestsPerInstance = Infinity, sentBytesPerInstance = Infinity } = options;
+  assertInstanceLimit("requestsPerInstance", requestsPerInstance);
+  assertInstanceLimit("sentBytesPerInstance", sentBytesPerInstance);
   const reuse = (options.instances ?? "reuse") === "reuse";
   const policy: OutboundPolicy | undefined =
     options.outbound === undefined ? undefined : createOutboundPolicy(options.outbound);
@@ -249,13 +252,13 @@ export function createWasiHttpHandler(options: WasiHttpHandlerOptions): WasiHttp
       );
     }
     const relays = { stdout: createRelay(stdout), stderr: createRelay(stderr) };
-    const outbound = policy === undefined ? undefined : { policy, signal: undefined };
+    const outbound = policy === undefined ? undefined : { policy, signal: undefined, sentBytes: 0 };
     try {
       const instance = await options.instantiate(
         getCoreModule,
         createImports({ ...relays, outbound }),
       );
-      return { instance, ...relays, outbound, served: 0, retired: false };
+      return { instance, ...relays, outbound, served: 0, sent: 0, retired: false };
     } catch (error) {
       if (error instanceof PolyrouteError) throw error;
       throw new PolyrouteError(
@@ -363,7 +366,16 @@ export function createWasiHttpHandler(options: WasiHttpHandlerOptions): WasiHttp
       slot.stdout.target = idle.stdout;
       slot.stderr.target = idle.stderr;
       slot.served++;
-      if (!slot.retired && (!reuse || slot.served >= requestsPerInstance)) retire(slot);
+      if (sentBytesPerInstance !== Infinity && result?.tag === "ok") {
+        slot.sent += sentByteLength(result.val);
+      }
+      const sent = slot.sent + (slot.outbound?.sentBytes ?? 0);
+      if (
+        !slot.retired &&
+        (!reuse || slot.served >= requestsPerInstance || sent >= sentBytesPerInstance)
+      ) {
+        retire(slot);
+      }
       if (reuse) release(slot);
     }
 

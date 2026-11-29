@@ -5,6 +5,7 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 
@@ -213,6 +214,9 @@ impl tokio::io::AsyncWrite for Capture {
 #[derive(Default)]
 struct Hooks {
     outbound: Option<Arc<OutboundCallback>>,
+    /// Bytes of header values and body in the responses and requests the
+    /// instance has sent, for `sent_bytes_per_instance`.
+    sent: Arc<AtomicU64>,
 }
 
 impl WasiHttpHooks for Hooks {
@@ -237,8 +241,9 @@ impl WasiHttpHooks for Hooks {
             > + Send,
     > {
         let callback = self.outbound.clone();
+        let sent = self.sent.clone();
         Box::new(async move {
-            let response = outbound::send(callback, request, options).await?;
+            let response = outbound::send(callback, request, options, &sent).await?;
             let finished: Box<dyn Future<Output = Result<(), HttpError>> + Send> =
                 Box::new(async { Ok(()) });
             Ok((response, finished))
@@ -306,6 +311,10 @@ pub struct RouteOptions {
     pub per_request: bool,
     /// Replaces a reused instance after this many requests. 0 means no limit.
     pub requests_per_instance: u32,
+    /// Replaces a reused instance once it has sent this many bytes, counting
+    /// the header values and bodies of its responses and of the requests it
+    /// sends. 0 means no limit.
+    pub sent_bytes_per_instance: f64,
 }
 
 /// One route's precompiled component and its independently owned instances.
@@ -321,6 +330,7 @@ struct Worker {
     pre: ProxyPre<Host>,
     per_request: bool,
     requests_per_instance: u32,
+    sent_bytes_per_instance: u64,
     slot: Option<Slot>,
     stdout: Capture,
     stderr: Capture,
@@ -362,6 +372,7 @@ impl Route {
             pre,
             per_request: options.per_request,
             requests_per_instance: options.requests_per_instance,
+            sent_bytes_per_instance: options.sent_bytes_per_instance as u64,
             slot: None,
             stdout: Capture::default(),
             stderr: Capture::default(),
@@ -431,6 +442,7 @@ impl Worker {
             pre: self.pre.clone(),
             per_request: self.per_request,
             requests_per_instance: self.requests_per_instance,
+            sent_bytes_per_instance: self.sent_bytes_per_instance,
             slot: None,
             stdout: Capture::default(),
             stderr: Capture::default(),
@@ -527,8 +539,6 @@ impl Worker {
         }
 
         slot.served += 1;
-        let keep = !self.per_request
-            && (self.requests_per_instance == 0 || slot.served < self.requests_per_instance);
         let taken = response.lock().unwrap().take();
         let collected = match taken {
             None => Err(("no-response", None)),
@@ -537,6 +547,14 @@ impl Worker {
                 collect(response).map_err(|message| ("unfinished-body", Some(message)))
             }
         };
+        let sent = &slot.store.data().hooks.sent;
+        if let Ok(collected) = &collected {
+            sent.fetch_add(collected.sent, Ordering::Relaxed);
+        }
+        let keep = !self.per_request
+            && (self.requests_per_instance == 0 || slot.served < self.requests_per_instance)
+            && (self.sent_bytes_per_instance == 0
+                || sent.load(Ordering::Relaxed) < self.sent_bytes_per_instance);
         // The response is read before a retired instance's store is dropped,
         // so its body can't be cut short by the drop.
         if keep {
@@ -546,7 +564,12 @@ impl Worker {
         }
 
         match collected {
-            Ok((status, headers, body)) => HandleResult {
+            Ok(Collected {
+                status,
+                headers,
+                body,
+                sent: _,
+            }) => HandleResult {
                 outcome: "ok".to_string(),
                 status,
                 headers,
@@ -575,7 +598,13 @@ fn build_request(
         .map_err(|error| error.to_string())
 }
 
-type Collected = (u16, Vec<String>, Vec<u8>);
+struct Collected {
+    status: u16,
+    headers: Vec<String>,
+    body: Vec<u8>,
+    /// Bytes of header values and body the guest passed the host.
+    sent: u64,
+}
 
 /// Reads a response the guest has already finished writing. Its body was fully
 /// buffered during the call, so every poll is ready unless the guest left the
@@ -599,9 +628,16 @@ fn collect(response: http::Response<HyperOutgoingBody>) -> Result<Collected, Str
         }
     }
     let mut headers = Vec::with_capacity(parts.headers.len() * 2);
+    let mut sent = bytes.len() as u64;
     for (name, value) in &parts.headers {
         headers.push(name.as_str().to_string());
         headers.push(latin1_string(value.as_bytes()));
+        sent += value.len() as u64;
     }
-    Ok((parts.status.as_u16(), headers, bytes))
+    Ok(Collected {
+        status: parts.status.as_u16(),
+        headers,
+        body: bytes,
+        sent,
+    })
 }

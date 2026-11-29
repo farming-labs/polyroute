@@ -720,6 +720,21 @@ export interface OutgoingResponseSnapshot {
   body: { bytes: Uint8Array<ArrayBuffer>; finished: boolean } | undefined;
 }
 
+/**
+ * The bytes a guest passed the host for a response: its header values and its
+ * body. Header names are strings, which no binding polyroute knows of leaks.
+ */
+export function sentByteLength(response: OutgoingResponse): number {
+  const { headers, body } = outgoingResponseState(response);
+  return fieldValueBytes(headers) + (body === undefined ? 0 : outgoingBodySink(body).size);
+}
+
+function fieldValueBytes(fields: Fields): number {
+  let total = 0;
+  for (const [, value] of fields.entries()) total += value.length;
+  return total;
+}
+
 export function readOutgoingResponse(response: OutgoingResponse): OutgoingResponseSnapshot {
   const { status, headers, body } = outgoingResponseState(response);
   if (body === undefined) return { status, headers: headers.entries(), body: undefined };
@@ -991,6 +1006,7 @@ function handleOutgoing(
   const sink = state.body === undefined ? undefined : outgoingBodySink(state.body);
   const send = (finished: boolean): OutboundResult | Promise<OutboundResult> => {
     if (!finished) return DROPPED_BODY;
+    outbound.sentBytes += fieldValueBytes(state.headers) + (sink?.size ?? 0);
     return sendOutbound(
       {
         method: state.method.tag === "other" ? state.method.val : state.method.tag.toUpperCase(),
@@ -1022,6 +1038,8 @@ export interface OutboundContext {
   readonly policy: OutboundPolicy;
   /** The signal of the request the guest is handling, aborted when it ends. */
   signal: AbortSignal | undefined;
+  /** Bytes of header values and body in the requests the guest has sent. */
+  sentBytes: number;
 }
 
 export interface HostContext {

@@ -57,6 +57,16 @@ export function assertFinalStatus(route: string, status: number): void {
   }
 }
 
+/** Checks an instance limit such as `requestsPerInstance`, which `Infinity` turns off. */
+export function assertInstanceLimit(name: string, value: number): void {
+  if (value !== Infinity && !(Number.isInteger(value) && value > 0)) {
+    throw new PolyrouteError(
+      "INVALID_OPTIONS",
+      `\`${name}\` must be a positive integer, but it's ${String(value)}.`,
+    );
+  }
+}
+
 /** Checks the declared length and leaves out the body where HTTP allows none. */
 export function createResponse(
   route: string,

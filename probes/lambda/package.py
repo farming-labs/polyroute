@@ -31,7 +31,7 @@ def package(host, fixtures, output):
         configurations = [(mode, allow) for mode in modes for allow in ([False, True] if "outbound/" in route else [False])]
         for per_request, allow in configurations:
             name = route_id + ("-per-request" if per_request else "-reuse") + ("-outbound" if allow else "")
-            manifest = {"component": "route.cwasm", "perRequest": per_request, "requestsPerInstance": 1000 if route.startswith("go/") else 0}
+            manifest = {"component": "route.cwasm", "perRequest": per_request, "requestsPerInstance": 1000 if route.startswith("go/") else 0, "sentBytesPerInstance": 32 * 1024 * 1024 if route.startswith("python/") else 0}
             if allow:
                 manifest["outboundAllow"] = ["127.0.0.1"]
             files = {

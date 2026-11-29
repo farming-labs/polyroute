@@ -3,11 +3,11 @@
   "productionSources": [
     {
       "file": "packages/polyroute-wasmtime/src/lib.rs",
-      "sha256": "63393d60b302d6955e536648037baf20f63b09d18e9d86d06a85fb77b292cf09"
+      "sha256": "8d86d51013826c583a41653170de5f09cc4c43feafa69fbdce0f94060f8064b8"
     },
     {
       "file": "packages/polyroute-wasmtime/src/python_http.rs",
-      "sha256": "c4ee60eaa3971a9dfee0dc93ff0fcd1fc4efbc2f6e48629b51b56fbdd176aba0"
+      "sha256": "98a389a5828def1831390ff360209be389ad4479e808672100f30b06c32ee322"
     },
     {
       "file": "packages/polyroute/src/runtime/outbound.ts",
@@ -19,6 +19,7 @@
     "The Node-API wrapper is removed; native outbound uses the same tested policy contract.",
     "Python resources reuse the production source directly.",
     "ADR 0019 re-reviews the compiler CPU baseline change; extracted worker behavior and runtime compatibility checks are unchanged.",
-    "ADR 0024 re-reviews compiling without address maps or symbols; the probe host loads with the same symbol setting, and extracted worker behavior is unchanged."
+    "ADR 0024 re-reviews compiling without address maps or symbols; the probe host loads with the same symbol setting, and extracted worker behavior is unchanged.",
+    "ADR 0033 re-reviews replacing Python instances by bytes sent; the probe worker counts the same header values and bodies, and its manifests set the same 32 MiB limit for Python routes."
   ]
 }
