@@ -245,6 +245,121 @@ export function holdReallocations(source: string): string | undefined {
     .replace(REALLOC_ALLOCATE, HELD_REALLOC);
 }
 
+// `wasiToHTTPRequest` opens every request's body before the handler runs, and
+// the deferred `Close` finishes it and reads its trailers after the handler
+// returns. That's six host calls and three resources for each `GET` whose
+// handler never reads a body. Requests whose method usually has none get a
+// reader that opens the body on its first `Read` instead. See ADR 0030.
+const OPEN_ON_READ: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
+  "wasihttp/adapter_p2.go": [
+    ['import (\n\t"fmt"\n\t"net/http"\n', 'import (\n\t"fmt"\n\t"io"\n\t"net/http"\n'],
+    [
+      `	body, trailers, err := newIncomingBodyTrailer(ir)
+	if err != nil {
+		switch method {
+		case http.MethodGet,
+			http.MethodHead,
+			http.MethodDelete,
+			http.MethodConnect,
+			http.MethodOptions,
+			http.MethodTrace:
+		default:
+			return nil, fmt.Errorf("failed to consume incoming request: %w", err)
+		}
+	}
+`,
+      `	// polyroute: a request whose method usually has no body gets a reader
+	// that opens the body on its first read.
+	var body io.ReadCloser
+	var trailers http.Header
+	switch method {
+	case http.MethodGet,
+		http.MethodHead,
+		http.MethodDelete,
+		http.MethodConnect,
+		http.MethodOptions,
+		http.MethodTrace:
+		trailers = http.Header{}
+		body = &inputStreamReader{consumer: ir, trailers: trailers, unopened: true}
+	default:
+		body, trailers, err = newIncomingBodyTrailer(ir)
+		if err != nil {
+			return nil, fmt.Errorf("failed to consume incoming request: %w", err)
+		}
+	}
+`,
+    ],
+  ],
+  "wasihttp/streams_p2.go": [
+    [
+      "\ttrailers    http.Header\n\ttrailerOnce sync.Once\n}\n",
+      `	trailers    http.Header
+	trailerOnce sync.Once
+	unopened    bool
+}
+
+// polyroute: opens the body of a reader made with \`unopened\` on its first read.
+func (r *inputStreamReader) open() bool {
+	r.unopened = false
+	consumeResult := r.consumer.Consume()
+	if consumeResult.IsErr() {
+		return false
+	}
+	body := consumeResult.Ok()
+	streamResult := body.Stream()
+	if streamResult.IsErr() {
+		body.Drop()
+		return false
+	}
+	r.body = body
+	r.stream = streamResult.Ok()
+	return true
+}
+`,
+    ],
+    [
+      "func (r *inputStreamReader) Close() error {\n\tr.trailerOnce.Do(r.parseTrailers)\n",
+      `func (r *inputStreamReader) Close() error {
+	// polyroute: a body that was never opened, or was read to the end, has
+	// nothing left to release.
+	if r.stream == nil && r.body == nil {
+		r.unopened = false
+		return nil
+	}
+	r.trailerOnce.Do(r.parseTrailers)
+`,
+    ],
+    [
+      "func (r *inputStreamReader) Read(p []byte) (n int, err error) {\n\tpollable := r.stream.Subscribe()\n",
+      `func (r *inputStreamReader) Read(p []byte) (n int, err error) {
+	if r.unopened && !r.open() {
+		return 0, io.EOF
+	}
+	if r.stream == nil {
+		return 0, io.EOF
+	}
+	pollable := r.stream.Subscribe()
+`,
+    ],
+  ],
+};
+
+/**
+ * Makes one of the SDK's `net/http` adapter files open a request body only when
+ * the handler reads it. Returns `undefined` for a file the rewrite doesn't
+ * cover, or one where any of its edits doesn't match exactly once.
+ */
+export function openRequestBodiesOnRead(name: string, source: string): string | undefined {
+  const edits = OPEN_ON_READ[name];
+  if (edits === undefined) return undefined;
+  let patched = source;
+  for (const [from, to] of edits) {
+    if (patched.split(from).length !== 2) return undefined;
+    patched = patched.replace(from, () => to);
+  }
+  return patched;
+}
+
 /**
  * SHA-256 over the files of `go.bytecodealliance.org/wasi` at
  * `GO_WASI_VERSION` that the rewrites change, before and after them. Both are
@@ -253,9 +368,9 @@ export function holdReallocations(source: string): string | undefined {
  * rewrite that doesn't hash to the second isn't used.
  */
 export const GO_SDK_BINDINGS_DIGEST =
-  "6bd9c47fdc2294a07434265b3ec4c3146976dd157f6a4df4d3c29620b18df218";
+  "84a1de4922e210a7a34cdecd5572cfebf9167beb8b10ed419fa8182cd045e872";
 export const GO_SDK_PATCHED_DIGEST =
-  "f21f6233f3a77b5a5687a5ac964755a0d94f5ff1487f29ee9636e7ec4f5fdb0f";
+  "9ffbe33b4915b02c59d91e2807894dfe9b407b32c011cf54fc0225bbd4280718";
 
 /** The same pair for `wit/runtime/runtime.go` in `GO_SDK_RUNTIME_MODULE`. */
 export const GO_SDK_RUNTIME_DIGEST =
@@ -283,7 +398,8 @@ async function listFiles(dir: string, prefix = ""): Promise<string[]> {
 
 /**
  * Reads the module's bindings files that register cleanups or pin memory for
- * synchronous imports, and rewrites them.
+ * synchronous imports, and the adapter files that open request bodies, and
+ * rewrites them.
  */
 export async function rewriteGoSdk(
   moduleDir: string,
@@ -295,9 +411,20 @@ export async function rewriteGoSdk(
     const source = await readFile(path.join(moduleDir, ...name.split("/")), "utf8");
     const cleans = source.includes(CLEANUP_CALL);
     const pins = SYNC_IMPORT_BINDINGS.test(name) && /\bpinner\b/.test(source);
-    if (!cleans && !pins) continue;
+    const reads = Object.hasOwn(OPEN_ON_READ, name);
+    if (!cleans && !pins && !reads) continue;
     original.set(name, source);
     let rewritten = source;
+    if (reads) {
+      const rewrite = openRequestBodiesOnRead(name, rewritten);
+      if (rewrite === undefined) {
+        return {
+          files: patched,
+          reason: `\`${name}\` reads request bodies in a way the rewrite doesn't match`,
+        };
+      }
+      rewritten = rewrite;
+    }
     if (cleans) {
       const rewrite = cancelResourceCleanups(rewritten);
       if (rewrite.rewritten !== rewrite.registrations) {
