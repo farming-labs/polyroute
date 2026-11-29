@@ -443,6 +443,24 @@ func responseWriteError(err streams.StreamError) error {
   ],
 };
 
+// When a handler returns without calling `Write` or `WriteHeader`, the SDK
+// never sets the response, so the host has nothing to send. `net/http`, and the
+// SDK's own WASIp3 server, send the handler's status and headers with an empty
+// body. The edit runs only when the handler returns: a handler that panics
+// still sends nothing. See ADR 0035.
+const RESPOND_ON_RETURN: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
+  "wasihttp/server_p2.go": [
+    [
+      "\thandlerFn(httpRes, httpReq)\n}\n",
+      `	handlerFn(httpRes, httpReq)
+	// polyroute: sends the status and headers if the handler wrote nothing.
+	httpRes.headerOnce.Do(httpRes.reconcile)
+}
+`,
+    ],
+  ],
+};
+
 /**
  * Makes one of the SDK's `net/http` adapter files open a request body only when
  * the handler reads it. Returns `undefined` for a file the rewrite doesn't
@@ -459,6 +477,15 @@ export function openRequestBodiesOnRead(name: string, source: string): string | 
  */
 export function batchResponseWrites(name: string, source: string): string | undefined {
   return applyEdits(BATCH_RESPONSE_WRITES[name], source);
+}
+
+/**
+ * Makes the SDK's `net/http` response writer send a response when the handler
+ * returns without writing. Returns `undefined` for a file the rewrite doesn't
+ * cover, or one where its edit doesn't match exactly once.
+ */
+export function respondOnReturn(name: string, source: string): string | undefined {
+  return applyEdits(RESPOND_ON_RETURN[name], source);
 }
 
 function applyEdits(
@@ -482,9 +509,9 @@ function applyEdits(
  * rewrite that doesn't hash to the second isn't used.
  */
 export const GO_SDK_BINDINGS_DIGEST =
-  "84a1de4922e210a7a34cdecd5572cfebf9167beb8b10ed419fa8182cd045e872";
+  "7d4bdcd764d9e4b9aebafcbdf1276f27d927b9ac8daf57d2f1b82867aa802a66";
 export const GO_SDK_PATCHED_DIGEST =
-  "49b9662df3aa5cefaced6411a8bade465e2fe87c821d4b4715cf9952e40e9fca";
+  "fe51d86d313b9db606d3ae119dda789f328fd9d442388a0e7ee00729fecce0e3";
 
 /** The same pair for `wit/runtime/runtime.go` in `GO_SDK_RUNTIME_MODULE`. */
 export const GO_SDK_RUNTIME_DIGEST =
@@ -512,8 +539,8 @@ async function listFiles(dir: string, prefix = ""): Promise<string[]> {
 
 /**
  * Reads the module's bindings files that register cleanups or pin memory for
- * synchronous imports, and the adapter files that open request bodies, and
- * rewrites them.
+ * synchronous imports, and the `net/http` adapter files the edit tables cover,
+ * and rewrites them.
  */
 export async function rewriteGoSdk(
   moduleDir: string,
@@ -527,7 +554,8 @@ export async function rewriteGoSdk(
     const pins = SYNC_IMPORT_BINDINGS.test(name) && /\bpinner\b/.test(source);
     const reads = Object.hasOwn(OPEN_ON_READ, name);
     const batches = Object.hasOwn(BATCH_RESPONSE_WRITES, name);
-    if (!cleans && !pins && !reads && !batches) continue;
+    const responds = Object.hasOwn(RESPOND_ON_RETURN, name);
+    if (!cleans && !pins && !reads && !batches && !responds) continue;
     original.set(name, source);
     let rewritten = source;
     if (reads) {
@@ -546,6 +574,16 @@ export async function rewriteGoSdk(
         return {
           files: patched,
           reason: `\`${name}\` writes responses in a way the rewrite doesn't match`,
+        };
+      }
+      rewritten = rewrite;
+    }
+    if (responds) {
+      const rewrite = respondOnReturn(name, rewritten);
+      if (rewrite === undefined) {
+        return {
+          files: patched,
+          reason: `\`${name}\` calls the handler in a way the rewrite doesn't match`,
         };
       }
       rewritten = rewrite;
