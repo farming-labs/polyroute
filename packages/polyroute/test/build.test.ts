@@ -87,6 +87,16 @@ describe("production build", () => {
     expect(built.code).not.toMatch(/\bresult = realloc\d+(?:\$\d+)?\(\.\.\.args\);/);
   });
 
+  it("copies each list of header fields into the guest in one pass", () => {
+    // Each route reads its request headers through `fields.entries`.
+    const entries =
+      built.code.match(/\b_trampoline\d+\.fnName = "wasi:http\/types@0\.2\.\d+#entries";/g) ?? [];
+    const onePass =
+      built.code.match(/\bif \(!__polyrouteCopyFieldEntries\d+_\d+_\d+(?:\$\d+)?\(/g) ?? [];
+    expect(entries.length).toBeGreaterThan(0);
+    expect(onePass.length).toBe(entries.length);
+  });
+
   it("doesn't record every resource the host creates in a Set that only grows", () => {
     expect(built.code).toMatch(/\._createdReps = /);
     expect(built.code).not.toMatch(/_createdReps\.add\(/);
