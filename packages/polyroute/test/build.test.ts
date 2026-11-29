@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { build } from "vite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { polyroute } from "../src/index.js";
@@ -110,6 +112,23 @@ describe("production build", () => {
     for (const file of written) {
       expect(WebAssembly.validate(await readFile(path.join(root, file)))).toBe(true);
     }
+  });
+
+  it("prepares its routes in a process with nothing else to wait on, when V8 compiles eagerly", async () => {
+    // Without a handle of its own, Node exits with code 13 before V8 finishes compiling.
+    const script = `const routes = await import(${JSON.stringify(pathToFileURL(built.file).href)});
+await Promise.all(Object.values(routes).map((route) => route.prepare()));
+console.log("prepared");`;
+    const result = await promisify(execFile)(process.execPath, [
+      "--no-wasm-lazy-compilation",
+      "--input-type=module",
+      "--eval",
+      script,
+    ]).then(
+      ({ stdout }) => ({ code: 0, stdout }),
+      (error: { code?: number; stdout?: string; stderr?: string }) => error,
+    );
+    expect(result).toMatchObject({ code: 0, stdout: "prepared\n" });
   });
 
   it("serves a GET with the path, query, and request headers", async () => {

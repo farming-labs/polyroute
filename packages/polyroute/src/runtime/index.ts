@@ -180,6 +180,15 @@ function hasJspi(): boolean {
   return typeof (WebAssembly as { Suspending?: unknown }).Suspending === "function";
 }
 
+// Node doesn't count V8 compiling a module on its own threads as pending work. When V8
+// compiles every function up front (`--no-wasm-lazy-compilation`), a server that awaits
+// `prepare()` before it listens has nothing else keeping it alive, and Node exits with
+// code 13 before the module compiles. A timer holds the process open until it does.
+function compile(bytes: BufferSource): Promise<WebAssembly.Module> {
+  const keepAlive = setInterval(() => {}, 2 ** 31 - 1);
+  return WebAssembly.compile(bytes).finally(() => clearInterval(keepAlive));
+}
+
 /**
  * Wraps a transpiled `wasi:http` component as a web-standard fetch handler.
  * See {@link InstanceMode} for how requests share instances.
@@ -220,8 +229,8 @@ export function createWasiHttpHandler(options: WasiHttpHandlerOptions): WasiHttp
       }
       const pending =
         typeof source === "string"
-          ? WebAssembly.compile(decodeBase64(source))
-          : readCoreModuleFile(route, path, source).then((bytes) => WebAssembly.compile(bytes));
+          ? compile(decodeBase64(source))
+          : readCoreModuleFile(route, path, source).then(compile);
       compiled.set(path, pending);
       // A failed read or compile isn't kept, so the next request tries again.
       pending.catch(() => {

@@ -45,4 +45,5 @@ Preparing the three routes together took 54 to 56 ms. Most of what remains on a 
 
 - `WasiHttpRoute` has a new required member. Code that builds its own route objects to that type needs a `prepare` too.
 - Starting wasmtime instances ahead of time needs a new addon method, and that's left for later.
+- A server that awaits `prepare()` before it listens has no open handle yet, and Node doesn't count V8 compiling a module on its own threads as pending work. With the default lazy compilation the compile settled in each of 40 runs under load, but with `--no-wasm-lazy-compilation` Node exited with code 13 before any route compiled, Farm's `farm start` included. Each compile now holds a timer until it settles, and `test/build.test.ts` prepares every route in a fresh `node --no-wasm-lazy-compilation` process.
 - Not verified: Linux, Windows, and Bun.
