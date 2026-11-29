@@ -247,6 +247,16 @@ describe("Go routes in wasmtime", () => {
     );
   });
 
+  it("reads the body of a DELETE request, which the SDK opens on the first read", async () => {
+    const response = await routes.go.fetch(
+      new Request("http://localhost/api/go", { method: "DELETE", body: "delete these bytes" }),
+    );
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).toContain("method=DELETE\n");
+    expect(text).toContain("body=delete these bytes\n");
+  });
+
   it("turns a panic into ROUTE_TRAPPED that carries the panic message", async () => {
     await expect(routes.goPanic.fetch(new Request("http://localhost/"))).rejects.toMatchObject({
       code: "ROUTE_TRAPPED",

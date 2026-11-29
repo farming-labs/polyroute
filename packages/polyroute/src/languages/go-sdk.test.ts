@@ -13,6 +13,7 @@ import {
   goflagsSetModfile,
   holdHostBuffers,
   holdReallocations,
+  openRequestBodiesOnRead,
   prepareGoSdkPatch,
   preparePatchedGoRuntime,
   preparePatchedGoSdk,
@@ -187,7 +188,7 @@ describe("the pinned SDK", () => {
   it("rewrites every resource cleanup and every pinned WASIp2 binding", async () => {
     const { files, reason } = await rewriteGoSdk(moduleDir);
     expect(reason).toBeUndefined();
-    expect(files.size).toBe(24);
+    expect(files.size).toBe(26);
     const http = files.get("imports/wasi_http_0_2_8_types/wit_bindings.go")!;
     expect(http.split("self.cleanup.Stop()").length - 1).toBe(22);
     expect(http).toContain("witRuntime.AllocateHeld(");
@@ -198,6 +199,33 @@ describe("the pinned SDK", () => {
       held += source.split("witRuntime.EnterImport()").length - 1;
     }
     expect(held).toBe(132);
+  });
+
+  it("opens the body of a GET-like request only when the handler reads it", async () => {
+    const { files } = await rewriteGoSdk(moduleDir);
+    const adapter = files.get("wasihttp/adapter_p2.go")!;
+    expect(adapter).toContain(
+      "body = &inputStreamReader{consumer: ir, trailers: trailers, unopened: true}",
+    );
+    // Other methods open the body before the handler runs, as before.
+    expect(adapter).toContain("body, trailers, err = newIncomingBodyTrailer(ir)");
+    const streams = files.get("wasihttp/streams_p2.go")!;
+    expect(streams).toContain("func (r *inputStreamReader) open() bool {");
+    expect(streams).toContain("\tif r.unopened && !r.open() {\n\t\treturn 0, io.EOF\n\t}\n");
+    // Responses from outgoing requests keep opening their body at once.
+    expect(files.has("wasihttp/roundtripper_p2.go")).toBe(false);
+  });
+
+  it("doesn't rewrite an adapter file that reads bodies differently", async () => {
+    const source = await readFile(path.join(moduleDir, "wasihttp/streams_p2.go"), "utf8");
+    expect(openRequestBodiesOnRead("wasihttp/streams_p2.go", source)).toContain("unopened");
+    const changed = source.replace(
+      "r.trailerOnce.Do(r.parseTrailers)\n\n\tif r.stream",
+      "r.stream",
+    );
+    expect(changed).not.toBe(source);
+    expect(openRequestBodiesOnRead("wasihttp/streams_p2.go", changed)).toBeUndefined();
+    expect(openRequestBodiesOnRead("wasihttp/server_p2.go", source)).toBeUndefined();
   });
 
   it("writes one patched copy and reuses it", async () => {

@@ -82,7 +82,8 @@ export async function buildGoRoute({
 
   // The pinned SDK's bindings never cancel a resource's cleanup, and its
   // runtime pins every buffer the host writes, so each request is slower than
-  // the last until the instance is replaced. The build uses patched copies;
+  // the last until the instance is replaced. Its `net/http` adapter also opens
+  // every request body before the handler runs. The build uses patched copies;
   // see `go-sdk.ts`.
   const sdk = await prepareGoSdkPatch({
     routeDir,
