@@ -23,6 +23,7 @@ The fix belongs in componentize-py. Until a release frees those buffers, polyrou
 - **The runtimes count the bytes each instance sends:** the header values and body of every response, and of every request it sends. Header names are strings, which componentize-py frees, so they don't count. On jco, `sentByteLength` reads the response when the request ends, and the outbound handler adds each request it sends. In the wasmtime addon, `collect` counts the response, and `outbound::send` counts the requests.
 - **A reused instance is replaced once it has sent `sentBytesPerInstance` bytes**, the same way `requestsPerInstance` replaces a Go instance after 1,000 requests ([0006](0006-go-request-pin-lifetime.md)). Both runtimes take the option. A language sets it, and only Python does: `PYTHON_SENT_BYTES_PER_INSTANCE` is 32 MiB.
 - **Routes in other languages count nothing.** The jco runtime reads a response's size only when the limit is set.
+- **The Lambda and Vercel probe does the same.** Its worker in `probes/lambda` counts the same bytes, and its manifests set the same limit for Python routes, as they set Go's request limit.
 
 ## Why bytes sent and not memory
 
@@ -36,7 +37,8 @@ A new Python instance takes about 6 ms on jco (median of 40 requests to a route 
 
 - `test/python-response.test.ts` sends 70 responses of 1 MiB, on jco and wasmtime, with reused and per-request instances. A reused instance is replaced after it has sent 32 of them, and the count of requests it served starts again at 1. Without the limit, no instance is replaced, and the test fails on both runtimes.
 - `test/build.test.ts` checks that `sentBytesPerInstance` must be a positive integer, like `requestsPerInstance`.
-- The addon's `responses_finish_and_release_every_resource` test checks that `collect` counts the header values and the body.
+- The addon's `responses_finish_and_release_every_resource` test checks that `collect` counts the header values and the body. The probe compiles the same test against its own `collect`.
+- The probe's shared cases send 34 responses of 1 MiB to a Python route through the Lambda Runtime API and Vercel bridge checks. A reused instance is replaced after 32. Without the limit, the 33rd response comes from the same instance and the case fails.
 
 ## Results
 

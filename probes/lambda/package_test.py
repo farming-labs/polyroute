@@ -38,6 +38,7 @@ class PackagingTests(unittest.TestCase):
             manifest = json.loads((extracted / "manifest.json").read_text())
             self.assertEqual(manifest["component"], "route.cwasm")
             self.assertEqual(manifest["requestsPerInstance"], 1000)
+            self.assertEqual(manifest["sentBytesPerInstance"], 0)
             self.assertEqual(manifest["perRequest"], item["perRequest"])
 
     def test_changed_component_is_rejected(self):
@@ -88,6 +89,7 @@ class PackagingTests(unittest.TestCase):
                 self.assertEqual(manifest["perRequest"], required["perRequest"])
                 self.assertEqual(manifest.get("outboundAllow", []), required["outboundAllow"])
                 self.assertEqual(manifest["requestsPerInstance"], 1000 if required["route"].startswith("go/") else 0)
+                self.assertEqual(manifest["sentBytesPerInstance"], 32 * 1024 * 1024 if required["route"].startswith("python/") else 0)
 
     def test_wrong_host_is_rejected(self):
         self.host.write_bytes(b"not ELF")

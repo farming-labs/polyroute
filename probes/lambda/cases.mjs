@@ -60,6 +60,16 @@ export async function runCases({ fixture, check }) {
         assert.equal((await h.request("/after-write")).status, 200);
       }),
     );
+    await check(`Python reuse=${!perRequest} and replacement by bytes sent`, () =>
+      fixture("python/response/route.py", { perRequest }, async (h) => {
+        // Each response sends 1 MiB, so a reused instance is replaced after 32.
+        for (let i = 0; i < (perRequest ? 4 : 34); i++)
+          assert.equal(
+            (await h.request("/?case=mebibyte")).headers["x-served"],
+            String(perRequest ? 1 : (i % 32) + 1),
+          );
+      }),
+    );
     await check(`Python bytes, cookies, retained body and validation reuse=${!perRequest}`, () =>
       fixture("python/response/route.py", { perRequest }, async (h) => {
         for (const n of [0, 1, 4095, 4096, 4097, 65535, 65536, 65537, 1048577]) {

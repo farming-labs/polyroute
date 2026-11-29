@@ -1,5 +1,6 @@
 use std::error::Error as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -133,12 +134,13 @@ pub async fn send(
     context: Option<OutboundContext>,
     request: http::Request<WasiBody>,
     options: Option<RequestOptions>,
+    sent: &AtomicU64,
 ) -> Result<http::Response<WasiBody>, Error> {
     let context = context.ok_or(Error::HttpRequestDenied)?;
     tokio::select! {
         biased;
         _ = context.cancel.cancelled() => Err(Error::ConnectionTerminated),
-        result = send_inner(&context.state, request, options.unwrap_or_default()) => result,
+        result = send_inner(&context.state, request, options.unwrap_or_default(), sent) => result,
     }
 }
 
@@ -156,6 +158,7 @@ async fn send_inner(
     state: &ClientState,
     request: http::Request<WasiBody>,
     options: RequestOptions,
+    sent: &AtomicU64,
 ) -> Result<http::Response<WasiBody>, Error> {
     let (parts, body) = request.into_parts();
     let url = Url::parse(&parts.uri.to_string()).map_err(|_| Error::HttpRequestUriInvalid)?;
@@ -166,6 +169,8 @@ async fn send_inner(
         return Err(Error::HttpRequestDenied);
     }
     let body = body.collect().await?.to_bytes();
+    let header_bytes: usize = parts.headers.values().map(|value| value.len()).sum();
+    sent.fetch_add((header_bytes + body.len()) as u64, Ordering::Relaxed);
     if !body.is_empty() && matches!(parts.method, http::Method::GET | http::Method::HEAD) {
         return Err(Error::HttpRequestMethodInvalid);
     }
