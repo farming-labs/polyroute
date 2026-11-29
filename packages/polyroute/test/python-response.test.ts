@@ -129,6 +129,38 @@ describe.each([
     }
   });
 
+  it("reads a request's headers and body when the handler first uses them", async () => {
+    const response = await route.fetch(
+      new Request("http://localhost/?case=unread", {
+        method: "POST",
+        headers: { "x-probe": "yes" },
+        body: "posted",
+      }),
+    );
+    // The native transfer reads the whole request in one call, before the handler runs.
+    expect(await response.json()).toEqual({
+      unread: runtime === "jco" ? ["headers", "body"] : [],
+      body: "posted",
+      probe: "yes",
+    });
+  });
+
+  it("reads a kept request's body after its handler returns", async () => {
+    const kept = await route.fetch(
+      new Request("http://localhost/?case=keep&index=1", { method: "POST", body: "kept body" }),
+    );
+    expect(await kept.text()).toBe("kept");
+    const late = await route.fetch(
+      new Request("http://localhost/?case=kept", { method: "POST", body: "later body" }),
+    );
+    if (instances === "reuse") {
+      expect(await late.text()).toBe("kept body");
+      expect(late.headers.get("x-url")).toBe("http://localhost/?case=keep&index=1");
+    } else {
+      expect(late.status).toBe(404);
+    }
+  });
+
   it("keeps HEAD and method-not-allowed behavior", async () => {
     const head = await route.fetch(new Request("http://localhost/", { method: "HEAD" }));
     expect(head.status).toBe(200);
