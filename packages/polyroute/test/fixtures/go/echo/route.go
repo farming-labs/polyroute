@@ -15,6 +15,15 @@ func init() {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if r.URL.Query().Has("reuse") {
+			// Each write reuses the memory the one before it wrote from.
+			line := make([]byte, 0, 32)
+			for index := range 3 {
+				line = fmt.Appendf(line[:0], "write %d\n", index)
+				w.Write(line)
+			}
+			return
+		}
 		greeting := r.Header.Get("x-greeting")
 		if greeting == "" {
 			greeting = "none"

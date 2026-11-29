@@ -90,6 +90,15 @@ describe("InputStream", () => {
     expect(text(stream.blockingRead(100n))).toBe("ef");
     expect(thrown(() => stream.read(1n))).toEqual({ tag: "closed" });
   });
+
+  it("hands out views of its bytes, which jco copies into the guest", () => {
+    const source = bytes("abcdef");
+    const stream = new InputStream(source);
+    stream.skip(1n);
+    const chunk = stream.read(3n);
+    expect(text(chunk)).toBe("bcd");
+    expect([chunk.buffer, chunk.byteOffset]).toEqual([source.buffer, 1]);
+  });
 });
 
 describe("OutgoingBody", () => {
@@ -105,6 +114,16 @@ describe("OutgoingBody", () => {
     const snapshot = readOutgoingResponse(response);
     expect(snapshot.body?.finished).toBe(true);
     expect(text(snapshot.body?.bytes ?? new Uint8Array())).toBe("hello world");
+  });
+
+  it("keeps a body written in one call as it was written", () => {
+    // jco gives each write a copy of the guest's bytes that nothing else holds.
+    const response = new OutgoingResponse(new Fields());
+    const body = response.body();
+    const written = bytes("one write");
+    body.write().blockingWriteAndFlush(written);
+    OutgoingBody.finish(body, undefined);
+    expect(readOutgoingResponse(response).body?.bytes).toBe(written);
   });
 
   it("hands out the body and its stream only once", () => {
