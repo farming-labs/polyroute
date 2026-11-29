@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import inspect
 import json as _json
+from functools import cached_property
 from types import ModuleType
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qsl, urlsplit
@@ -51,22 +52,51 @@ Headers = Union[Mapping[str, str], Iterable[Tuple[str, str]]]
 
 
 class Request:
-    """An incoming request, with the body already read."""
+    """An incoming request.
+
+    polyroute reads the URL, headers, and body of the request a route gets when
+    the handler first uses them, and keeps what it read for later.
+    """
 
     def __init__(self, method: str, url: str, headers: Dict[str, str], body: bytes) -> None:
         self.method = method
         self.url = url
         self.headers = headers
         self.body = body
-        parts = urlsplit(url)
-        self.path = parts.path or "/"
-        self.query: Dict[str, str] = dict(parse_qsl(parts.query, keep_blank_values=True))
+
+    @cached_property
+    def path(self) -> str:
+        return urlsplit(self.url).path or "/"
+
+    @cached_property
+    def query(self) -> Dict[str, str]:
+        return dict(parse_qsl(urlsplit(self.url).query, keep_blank_values=True))
 
     def text(self) -> str:
         return self.body.decode("utf-8")
 
     def json(self) -> Any:
         return _json.loads(self.body)
+
+
+class _IncomingRequest(Request):
+    """A `Request` that reads the component's `wasi:http` request on first use."""
+
+    def __init__(self, method: str, request: types.IncomingRequest) -> None:
+        self.method = method
+        self._request = request
+
+    @cached_property
+    def url(self) -> str:
+        return _read_url(self._request)
+
+    @cached_property
+    def headers(self) -> Dict[str, str]:
+        return _read_headers(self._request)
+
+    @cached_property
+    def body(self) -> bytes:
+        return _read_body(self._request)
 
 
 class Response:
@@ -172,7 +202,10 @@ def _event_loop(module_name: str) -> Callable[[Any], Any]:
 def _read_request(request: types.IncomingRequest) -> Request:
     method = request.method()
     name = method.value if isinstance(method, types.Method_Other) else _METHOD_NAMES[type(method)]
+    return _IncomingRequest(name, request)
 
+
+def _read_url(request: types.IncomingRequest) -> str:
     scheme = request.scheme()
     if isinstance(scheme, types.Scheme_Https):
         prefix = "https"
@@ -180,14 +213,19 @@ def _read_request(request: types.IncomingRequest) -> Request:
         prefix = scheme.value
     else:
         prefix = "http"
-    url = f"{prefix}://{request.authority() or 'localhost'}{request.path_with_query() or '/'}"
+    return f"{prefix}://{request.authority() or 'localhost'}{request.path_with_query() or '/'}"
 
+
+def _read_headers(request: types.IncomingRequest) -> Dict[str, str]:
     headers: Dict[str, str] = {}
     with request.headers() as fields:
         for key, value in fields.entries():
             text = value.decode("latin-1")
             headers[key] = f"{headers[key]}, {text}" if key in headers else text
+    return headers
 
+
+def _read_body(request: types.IncomingRequest) -> bytes:
     body = request.consume()
     chunks: List[bytes] = []
     with body.stream() as stream:
@@ -200,8 +238,7 @@ def _read_request(request: types.IncomingRequest) -> Request:
                 raise
     with types.IncomingBody.finish(body):
         pass
-
-    return Request(name, url, headers, b"".join(chunks))
+    return b"".join(chunks)
 
 
 def _send(response: Response, response_out: types.ResponseOutparam) -> None:
