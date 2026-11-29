@@ -344,13 +344,127 @@ func (r *inputStreamReader) open() bool {
   ],
 };
 
+// The SDK sends each `Write` to a response's stream right away, in pieces of at
+// most 4,096 bytes, each with `blocking-write-and-flush`. `html/template` and
+// `fmt.Fprintf` write a page a few bytes at a time, so a template with a
+// 100-row table made hundreds of host calls. Neither runtime sends a response
+// before its handler returns, so the writer holds writes until they add up to
+// 64 KiB, or the handler returns, and sends them with `write`, as much at a
+// time as `check-write` allows. See ADR 0034. These edits use `io`, which the
+// `OPEN_ON_READ` edits import, so they're applied after those.
+const BATCH_RESPONSE_WRITES: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
+  "wasihttp/adapter_p2.go": [
+    [
+      "\tstream      *streams.OutputStream\n\n\theaderOnce sync.Once\n",
+      "\tstream      *streams.OutputStream\n\t// polyroute: bytes written but not sent to the stream yet.\n\tpending     []byte\n\n\theaderOnce sync.Once\n",
+    ],
+    [
+      "\tbody := outgoingBody{stream: row.stream}\n\treturn body.Write(buf)\n}\n",
+      `	// polyroute: holds small writes until they add up to responseWriteBatch
+	// bytes, or the response is closed.
+	if len(row.pending) == 0 && len(buf) >= responseWriteBatch {
+		return row.send(buf)
+	}
+	row.pending = append(row.pending, buf...)
+	if len(row.pending) >= responseWriteBatch {
+		if _, err := row.sendPending(); err != nil {
+			return 0, err
+		}
+	}
+	return len(buf), nil
+}
+
+// polyroute: neither runtime sends a response before its handler returns, so
+// up to this many bytes can wait in the writer.
+const responseWriteBatch = 64 << 10
+
+// polyroute: sends the bytes the writer is holding.
+func (row *responseOutparamWriter) sendPending() (int, error) {
+	n, err := row.send(row.pending)
+	row.pending = row.pending[:0]
+	return n, err
+}
+
+// polyroute: writes p with \`write\`, as much at a time as \`check-write\`
+// allows. A last piece of up to 4,096 bytes, which is all most responses are,
+// goes in one \`blocking-write-and-flush\`, which takes that much without a
+// \`check-write\`. So does a piece \`check-write\` has no room for.
+func (row *responseOutparamWriter) send(p []byte) (int, error) {
+	written := 0
+	for written < len(p) {
+		if len(p)-written <= 4096 {
+			if result := row.stream.BlockingWriteAndFlush(p[written:]); result.IsErr() {
+				return written, responseWriteError(result.Err())
+			}
+			return len(p), nil
+		}
+		budget := row.stream.CheckWrite()
+		if budget.IsErr() {
+			return written, responseWriteError(budget.Err())
+		}
+		n := int(min(budget.Ok(), uint64(len(p)-written)))
+		var result witTypes.Result[witTypes.Unit, streams.StreamError]
+		if n == 0 {
+			n = 4096
+			result = row.stream.BlockingWriteAndFlush(p[written : written+n])
+		} else {
+			result = row.stream.Write(p[written : written+n])
+		}
+		if result.IsErr() {
+			return written, responseWriteError(result.Err())
+		}
+		written += n
+	}
+	return written, nil
+}
+
+// polyroute: the error \`outgoingBody.Write\` returns for the same failure.
+func responseWriteError(err streams.StreamError) error {
+	if err.Tag() == streams.StreamError_Closed {
+		return io.EOF
+	}
+	return fmt.Errorf("failed to write to response body's stream: %s", err.LastOperationFailed().ToDebugString())
+}
+`,
+    ],
+    [
+      "\trow.stream.BlockingFlush()\n\trow.stream.Drop()\n\trow.stream = nil\n",
+      `	// polyroute: sends what the writer still holds. If that fails, the body
+	// is left unfinished, so the host doesn't send it short.
+	_, err := row.sendPending()
+	row.stream.BlockingFlush()
+	row.stream.Drop()
+	row.stream = nil
+	if err != nil {
+		return err
+	}
+`,
+    ],
+  ],
+};
+
 /**
  * Makes one of the SDK's `net/http` adapter files open a request body only when
  * the handler reads it. Returns `undefined` for a file the rewrite doesn't
  * cover, or one where any of its edits doesn't match exactly once.
  */
 export function openRequestBodiesOnRead(name: string, source: string): string | undefined {
-  const edits = OPEN_ON_READ[name];
+  return applyEdits(OPEN_ON_READ[name], source);
+}
+
+/**
+ * Makes the SDK's `net/http` response writer send its writes in batches.
+ * Returns `undefined` for a file the rewrite doesn't cover, or one where any
+ * of its edits doesn't match exactly once.
+ */
+export function batchResponseWrites(name: string, source: string): string | undefined {
+  return applyEdits(BATCH_RESPONSE_WRITES[name], source);
+}
+
+function applyEdits(
+  edits: readonly (readonly [string, string])[] | undefined,
+  source: string,
+): string | undefined {
   if (edits === undefined) return undefined;
   let patched = source;
   for (const [from, to] of edits) {
@@ -370,7 +484,7 @@ export function openRequestBodiesOnRead(name: string, source: string): string | 
 export const GO_SDK_BINDINGS_DIGEST =
   "84a1de4922e210a7a34cdecd5572cfebf9167beb8b10ed419fa8182cd045e872";
 export const GO_SDK_PATCHED_DIGEST =
-  "9ffbe33b4915b02c59d91e2807894dfe9b407b32c011cf54fc0225bbd4280718";
+  "49b9662df3aa5cefaced6411a8bade465e2fe87c821d4b4715cf9952e40e9fca";
 
 /** The same pair for `wit/runtime/runtime.go` in `GO_SDK_RUNTIME_MODULE`. */
 export const GO_SDK_RUNTIME_DIGEST =
@@ -412,7 +526,8 @@ export async function rewriteGoSdk(
     const cleans = source.includes(CLEANUP_CALL);
     const pins = SYNC_IMPORT_BINDINGS.test(name) && /\bpinner\b/.test(source);
     const reads = Object.hasOwn(OPEN_ON_READ, name);
-    if (!cleans && !pins && !reads) continue;
+    const batches = Object.hasOwn(BATCH_RESPONSE_WRITES, name);
+    if (!cleans && !pins && !reads && !batches) continue;
     original.set(name, source);
     let rewritten = source;
     if (reads) {
@@ -421,6 +536,16 @@ export async function rewriteGoSdk(
         return {
           files: patched,
           reason: `\`${name}\` reads request bodies in a way the rewrite doesn't match`,
+        };
+      }
+      rewritten = rewrite;
+    }
+    if (batches) {
+      const rewrite = batchResponseWrites(name, rewritten);
+      if (rewrite === undefined) {
+        return {
+          files: patched,
+          reason: `\`${name}\` writes responses in a way the rewrite doesn't match`,
         };
       }
       rewritten = rewrite;

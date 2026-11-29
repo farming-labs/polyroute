@@ -9,6 +9,7 @@ import {
   GO_SDK_RUNTIME_MODULE,
   GO_SDK_RUNTIME_VERSION,
   appendGoflag,
+  batchResponseWrites,
   cancelResourceCleanups,
   goflagsSetModfile,
   holdHostBuffers,
@@ -226,6 +227,31 @@ describe("the pinned SDK", () => {
     expect(changed).not.toBe(source);
     expect(openRequestBodiesOnRead("wasihttp/streams_p2.go", changed)).toBeUndefined();
     expect(openRequestBodiesOnRead("wasihttp/server_p2.go", source)).toBeUndefined();
+  });
+
+  it("sends a response's writes in batches", async () => {
+    const { files } = await rewriteGoSdk(moduleDir);
+    const adapter = files.get("wasihttp/adapter_p2.go")!;
+    expect(adapter).toContain("const responseWriteBatch = 64 << 10");
+    expect(adapter).toContain("\trow.pending = append(row.pending, buf...)\n");
+    expect(adapter).toContain("\t_, err := row.sendPending()\n\trow.stream.BlockingFlush()\n");
+    expect(adapter).not.toContain("body := outgoingBody{stream: row.stream}");
+    // Outgoing request bodies keep writing as they did.
+    expect(files.get("wasihttp/streams_p2.go")).toContain("func (r *outgoingBody) Write(");
+    expect(files.has("wasihttp/roundtripper_p2.go")).toBe(false);
+  });
+
+  it("doesn't rewrite a response writer it doesn't recognize", async () => {
+    const source = await readFile(path.join(moduleDir, "wasihttp/adapter_p2.go"), "utf8");
+    const opened = openRequestBodiesOnRead("wasihttp/adapter_p2.go", source)!;
+    expect(batchResponseWrites("wasihttp/adapter_p2.go", opened)).toContain("responseWriteBatch");
+    const changed = opened.replace(
+      "\trow.stream.BlockingFlush()\n",
+      "\t_ = row.stream.BlockingFlush()\n",
+    );
+    expect(changed).not.toBe(opened);
+    expect(batchResponseWrites("wasihttp/adapter_p2.go", changed)).toBeUndefined();
+    expect(batchResponseWrites("wasihttp/server_p2.go", opened)).toBeUndefined();
   });
 
   it("writes one patched copy and reuses it", async () => {
