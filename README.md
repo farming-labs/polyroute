@@ -183,6 +183,7 @@ def POST(request: Request) -> Response:
 The `polyroute` module comes with the package. It provides:
 
 - `Request`, with `method`, `url`, `path`, `query` (a dict of the first value per key), `headers` (a dict with lowercase names), `body` (bytes), `text()`, and `json()`.
+  polyroute reads the URL, headers, and body from the host the first time the handler uses each, so a handler doesn't pay for what it doesn't read ([ADR 0032](docs/decisions/0032-read-python-requests-on-first-use.md)).
 - `Response(body=None, status=200, headers=None)`, where `body` may be `str`, `bytes`, or `None`. There's also `Response.json(data, status=200, headers=None)`.
 
 A method the route doesn't define gets `405` with an `allow` header, and `HEAD` falls back to `GET`. A handler can be `async def`, to [send requests](#outbound-requests) with `polyroute_fetch`.

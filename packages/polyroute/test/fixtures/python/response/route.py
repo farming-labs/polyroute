@@ -6,6 +6,7 @@ class Status(int):
 
 
 _retained = None
+_kept = None
 
 
 def GET(request: Request) -> Response:
@@ -57,9 +58,22 @@ def GET(request: Request) -> Response:
 
 
 def POST(request: Request) -> Response:
-    global _retained
-    if request.query.get("case") == "retain":
+    global _retained, _kept
+    case = request.query.get("case")
+    if case == "retain":
         if _retained is None:
             _retained = request
         return Response(_retained.body, headers={"x-url": _retained.url})
+    if case == "unread":
+        unread = [name for name in ("headers", "body") if name not in vars(request)]
+        return Response.json(
+            {"unread": unread, "body": request.text(), "probe": request.headers.get("x-probe")}
+        )
+    if case == "keep":
+        _kept = request
+        return Response("kept")
+    if case == "kept":
+        if _kept is None:
+            return Response(status=404)
+        return Response(_kept.body, headers={"x-url": _kept.url})
     return Response(request.body, headers={"x-method": request.method})
