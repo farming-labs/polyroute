@@ -23,12 +23,23 @@ const IGNORED_DIRS = new Set(["__pycache__", "node_modules", "site-packages"]);
 const SENDS_REQUESTS =
   /^[ \t]*(?:from|import)[ \t]+(?:polyroute_fetch|poll_loop)\b|\boutgoing_handler\b/m;
 
+/**
+ * componentize-py 0.25 leaks every `bytes` value a route passes the host: its
+ * runtime copies the value into a buffer for the call and never frees it. That
+ * covers response bodies, header values, and the bodies of requests a route
+ * sends, so an instance's memory grows by what it sends, and requests slow down
+ * as it grows. The runtime replaces an instance once it has sent this much
+ * (ADR 0033).
+ */
+export const PYTHON_SENT_BYTES_PER_INSTANCE = 32 * 1024 * 1024;
+
 const enqueue = createQueue();
 
 export const python: Language = {
   name: "Python",
   extensions: [".py"],
   handlerHint: "Define a function named after an HTTP method, such as `def GET(request): ...`.",
+  sentBytesPerInstance: PYTHON_SENT_BYTES_PER_INSTANCE,
   build: (input) => enqueue(() => buildPythonRoute(input)),
 };
 

@@ -32,6 +32,12 @@ export interface Language {
    * for a language whose bindings leak memory on every request.
    */
   readonly requestsPerInstance?: number;
+  /**
+   * Bytes one reused instance sends, in responses and outbound requests, before
+   * the runtime replaces it. Set it for a language whose bindings leak what a
+   * route sends.
+   */
+  readonly sentBytesPerInstance?: number;
   /** Returns false for a file with a matching extension that polyroute should leave to Vite. */
   accepts?(routeFile: string): Promise<boolean>;
   build(input: RouteBuildInput): Promise<RouteBuildResult>;

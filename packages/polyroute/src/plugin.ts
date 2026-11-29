@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { Plugin, ResolvedConfig } from "vite";
 import { PolyrouteError } from "./errors.js";
 import { LANGUAGES, findLanguage } from "./languages/index.js";
+import type { Language } from "./languages/types.js";
 import { INSTANCE_MODES, type InstanceMode } from "./runtime/index.js";
 import { createOutboundPolicy, type OutboundOptions } from "./runtime/outbound.js";
 import { transpileRoute, type TranspiledRoute } from "./transpile.js";
@@ -141,7 +142,7 @@ export function createRouteModule(
   label: string,
   transpiled: TranspiledRoute,
   instances: InstanceMode,
-  requestsPerInstance?: number,
+  limits: InstanceLimits = {},
   coreModuleFiles = false,
   outbound?: OutboundOptions,
 ): string {
@@ -160,9 +161,7 @@ export function createRouteModule(
     "const route = createWasiHttpHandler({",
     `  route: ${JSON.stringify(label)},`,
     `  instances: ${JSON.stringify(instances)},`,
-    ...(requestsPerInstance === undefined
-      ? []
-      : [`  requestsPerInstance: ${JSON.stringify(requestsPerInstance)},`]),
+    ...limitLines(limits),
     ...(outbound === undefined ? [] : [`  outbound: ${JSON.stringify(outbound)},`]),
     "  instantiate,",
     "  coreModules: {",
@@ -174,12 +173,26 @@ export function createRouteModule(
   ].join("\n");
 }
 
+/** How long a reused instance lasts, from the route's language. */
+type InstanceLimits = Pick<Language, "requestsPerInstance" | "sentBytesPerInstance">;
+
+function limitLines({ requestsPerInstance, sentBytesPerInstance }: InstanceLimits): string[] {
+  return [
+    ...(requestsPerInstance === undefined
+      ? []
+      : [`  requestsPerInstance: ${JSON.stringify(requestsPerInstance)},`]),
+    ...(sentBytesPerInstance === undefined
+      ? []
+      : [`  sentBytesPerInstance: ${JSON.stringify(sentBytesPerInstance)},`]),
+  ];
+}
+
 /** The module a route file compiles to when wasmtime runs it. */
 export function createWasmtimeRouteModule(
   label: string,
   precompiled: PrecompiledRoute,
   instances: InstanceMode,
-  requestsPerInstance?: number,
+  limits: InstanceLimits = {},
   outbound?: OutboundOptions,
 ): string {
   const url = (file: string) => `new URL(${JSON.stringify(`./${file}`)}, import.meta.url)`;
@@ -189,9 +202,7 @@ export function createWasmtimeRouteModule(
     "const route = createWasmtimeHandler({",
     `  route: ${JSON.stringify(label)},`,
     `  instances: ${JSON.stringify(instances)},`,
-    ...(requestsPerInstance === undefined
-      ? []
-      : [`  requestsPerInstance: ${JSON.stringify(requestsPerInstance)},`]),
+    ...limitLines(limits),
     `  target: ${JSON.stringify(precompiled.target)},`,
     `  addon: ${url(addonFile(precompiled.target))},`,
     `  component: ${url(machineCodeFile(precompiled))},`,
@@ -303,7 +314,7 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
             label,
             precompiled,
             instances,
-            language.requestsPerInstance,
+            language,
             transpiled.outbound ? outbound : undefined,
           );
         }
@@ -313,7 +324,7 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
           label,
           transpiled,
           instances,
-          language.requestsPerInstance,
+          language,
           coreModuleFiles,
           transpiled.outbound ? outbound : undefined,
         );
