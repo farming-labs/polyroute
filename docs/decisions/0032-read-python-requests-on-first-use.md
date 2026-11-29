@@ -39,7 +39,7 @@ The native runtime's `polyroute_native.py` reads the whole request in one host c
 
 ## Results
 
-These are `main` against this change on an Apple M1 with Node 24.21.0, with a load average from other work between 4 and 7. The routes are the example's statistics route (`POST` a JSON array, read the body) and a `GET` route that answers `{"hello": request.query["name"]}`, so it reads the URL but neither headers nor body.
+These are `main` as of 0030 against this change, both without 0031, on an Apple M1 with Node 24.21.0, with a load average from other work between 4 and 7. The routes are the example's statistics route (`POST` a JSON array, read the body) and a `GET` route that answers `{"hello": request.query.get("name", "world")}`, so it reads the URL but neither headers nor body.
 
 Instructions per request, in process: the difference between runs of 2,000 and 10,000 requests from `/usr/bin/time -l`, median of 3 alternating runs.
 
@@ -57,7 +57,7 @@ In process, `route.fetch(new Request(...))` and reading the body, with no socket
 | `GET` hello  |       2 |  88.0 µs | 60.3 µs (−32%) |      6/6 |
 | `POST` stats |      15 | 114.2 µs | 94.8 µs (−17%) |      6/6 |
 
-An A/A run of `main` against a copy of itself, the same way, came out at −1.3% (4/6) for the `GET` route and +9.2% (2/6) for the statistics route, whose runs caught load spikes of up to 300 µs a request. The instruction counts don't move with load.
+An A/A run of `main` against a copy of itself, the same way, came out at +1.0% (2/6) for the `GET` route and −0.3% (2/6) for the statistics route, at a load average under 4. An earlier A/A run at a higher load caught spikes of up to 300 µs a request and came out at −1.3% and +9.2%. Instruction counts are much less affected by load.
 
 Not measured: the native runtime, HTTP throughput, Linux, Windows, and provider deployments.
 
