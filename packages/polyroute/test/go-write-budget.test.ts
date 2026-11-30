@@ -168,6 +168,31 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     );
   });
 
+  // net/http panics for a status outside 100 to 999. The SDK sent 200.
+  it.each(["99", "1000"])("fails a handler that writes a %s status", async (code) => {
+    await expect(
+      route.fetch(new Request(`http://localhost/?status=${code}`)),
+    ).rejects.toMatchObject({
+      code: "ROUTE_TRAPPED",
+      message: expect.stringContaining(`invalid WriteHeader code ${code}`),
+    });
+    expect(await (await route.fetch(new Request("http://localhost/?status=202"))).text()).toBe(
+      "ok",
+    );
+  });
+
+  // The SDK sent no response when the host refused a header, so the request
+  // failed as if the handler hadn't responded.
+  it("fails a handler that sets a header the host refuses, and names it", async () => {
+    await expect(route.fetch(new Request("http://localhost/?refused"))).rejects.toMatchObject({
+      code: "ROUTE_ERROR",
+      message: expect.stringContaining("can't send the header Connection: routes can't set it"),
+    });
+    expect(await (await route.fetch(new Request("http://localhost/?status=202"))).text()).toBe(
+      "ok",
+    );
+  });
+
   // A middleware that sets a header after the handler has written, which
   // net/http ignores.
   it("ignores a header set after the response has started", async () => {

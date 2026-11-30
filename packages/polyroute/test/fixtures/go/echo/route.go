@@ -36,6 +36,12 @@ func init() {
 			w.Header().Set("x-served-by", "go")
 			return
 		}
+		if r.URL.Query().Has("refused") {
+			// The host can't send a hop-by-hop header.
+			w.Header().Set("Connection", "close")
+			w.Write([]byte("ok"))
+			return
+		}
 		if code, err := strconv.Atoi(r.URL.Query().Get("status")); err == nil {
 			// net/http sends any status from 100 to 999.
 			w.WriteHeader(code)
