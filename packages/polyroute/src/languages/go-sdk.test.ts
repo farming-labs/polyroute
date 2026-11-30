@@ -22,6 +22,7 @@ import {
   respondOnReturn,
   rewriteGoRuntime,
   rewriteGoSdk,
+  skipInformational,
   sniffContentType,
 } from "./go-sdk.js";
 import { GO_WASI_VERSION } from "./go.js";
@@ -327,6 +328,17 @@ describe("the pinned SDK", () => {
     expect(sniffContentType(name, changed)).toBeUndefined();
     expect(sniffContentType(name, source)).toBeUndefined();
     expect(sniffContentType("wasihttp/streams_p2.go", before)).toBeUndefined();
+  });
+
+  it("skips an informational status, and only when it recognizes the writer", async () => {
+    const { files } = await rewriteGoSdk(moduleDir);
+    const adapter = files.get("wasihttp/adapter_p2.go")!;
+    expect(adapter).toContain(
+      "\tif statusCode >= 100 && statusCode <= 199 && statusCode != http.StatusSwitchingProtocols {\n\t\treturn\n\t}\n\tif row.wroteHeader {\n",
+    );
+    const source = await readFile(path.join(moduleDir, "wasihttp/adapter_p2.go"), "utf8");
+    expect(skipInformational("wasihttp/adapter_p2.go", source)).toBeUndefined();
+    expect(skipInformational("wasihttp/server_p2.go", adapter)).toBeUndefined();
   });
 
   it("writes one patched copy and reuses it", async () => {

@@ -675,6 +675,21 @@ func bodyAllowedForStatus(status int) bool {
   ],
 };
 
+// `net/http` sends a 1xx status other than 101 as an informational response
+// and keeps going: the handler still picks the final status. The SDK made it
+// the final status, which both runtimes refuse, so a handler that sent
+// `103 Early Hints` failed. Neither runtime can send an informational response,
+// so the writer skips it. These edits change code the `SNIFF_CONTENT_TYPE`
+// edits add, so they're applied after those. See ADR 0038.
+const SKIP_INFORMATIONAL: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
+  "wasihttp/adapter_p2.go": [
+    [
+      "\tif row.wroteHeader {\n\t\treturn\n\t}\n\trow.wroteHeader = true\n",
+      "\t// polyroute: neither runtime can send an informational response, so\n\t// one is skipped, and the handler still picks the final status.\n\tif statusCode >= 100 && statusCode <= 199 && statusCode != http.StatusSwitchingProtocols {\n\t\treturn\n\t}\n\tif row.wroteHeader {\n\t\treturn\n\t}\n\trow.wroteHeader = true\n",
+    ],
+  ],
+};
+
 /**
  * Makes one of the SDK's `net/http` adapter files open a request body only when
  * the handler reads it. Returns `undefined` for a file the rewrite doesn't
@@ -721,6 +736,15 @@ export function sniffContentType(name: string, source: string): string | undefin
   return applyEdits(SNIFF_CONTENT_TYPE[name], source);
 }
 
+/**
+ * Makes the SDK's `net/http` response writer skip an informational status.
+ * Returns `undefined` for a file the rewrite doesn't cover, or one where its
+ * edit doesn't match exactly once.
+ */
+export function skipInformational(name: string, source: string): string | undefined {
+  return applyEdits(SKIP_INFORMATIONAL[name], source);
+}
+
 function applyEdits(
   edits: readonly (readonly [string, string])[] | undefined,
   source: string,
@@ -744,7 +768,7 @@ function applyEdits(
 export const GO_SDK_BINDINGS_DIGEST =
   "7d4bdcd764d9e4b9aebafcbdf1276f27d927b9ac8daf57d2f1b82867aa802a66";
 export const GO_SDK_PATCHED_DIGEST =
-  "e1f19697a0b00ff8254c8a72d5af75b1e304a6b444fbe0d02a5197ea700597e7";
+  "d61393fc3eb4269372366a9865b4b739bc42a566e478aeec37dfcfeb9293ff24";
 
 /** The same pair for `wit/runtime/runtime.go` in `GO_SDK_RUNTIME_MODULE`. */
 export const GO_SDK_RUNTIME_DIGEST =
@@ -790,7 +814,10 @@ export async function rewriteGoSdk(
     const responds = Object.hasOwn(RESPOND_ON_RETURN, name);
     const lates = Object.hasOwn(IGNORE_LATE_HEADERS, name);
     const sniffs = Object.hasOwn(SNIFF_CONTENT_TYPE, name);
-    if (!cleans && !pins && !reads && !batches && !responds && !lates && !sniffs) continue;
+    const informs = Object.hasOwn(SKIP_INFORMATIONAL, name);
+    if (!cleans && !pins && !reads && !batches && !responds && !lates && !sniffs && !informs) {
+      continue;
+    }
     original.set(name, source);
     let rewritten = source;
     if (reads) {
@@ -839,6 +866,16 @@ export async function rewriteGoSdk(
         return {
           files: patched,
           reason: `\`${name}\` sends the status and headers in a way the rewrite doesn't match`,
+        };
+      }
+      rewritten = rewrite;
+    }
+    if (informs) {
+      const rewrite = skipInformational(name, rewritten);
+      if (rewrite === undefined) {
+        return {
+          files: patched,
+          reason: `\`${name}\` sets the status in a way the rewrite doesn't match`,
         };
       }
       rewritten = rewrite;

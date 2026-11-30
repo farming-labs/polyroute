@@ -21,6 +21,17 @@ func init() {
 			w.Header().Set("x-served-by", "go")
 			return
 		}
+		if code, err := strconv.Atoi(r.URL.Query().Get("informational")); err == nil {
+			// net/http sends a 1xx status other than 101 as an informational
+			// response and keeps going, with the header map as it is.
+			w.Header().Set("link", "</a.css>; rel=preload")
+			w.WriteHeader(code)
+			if r.URL.Query().Has("then") {
+				w.WriteHeader(http.StatusCreated)
+			}
+			w.Write([]byte("ok"))
+			return
+		}
 		if kind := r.URL.Query().Get("sniff"); kind != "" {
 			// net/http sniffs a content type from the first bytes of the body
 			// when the handler sets none.
