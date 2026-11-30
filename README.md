@@ -399,6 +399,8 @@ Hop-by-hop headers (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, 
 
 A response finished with trailers fails with `ROUTE_INVALID_RESPONSE`, and the message names them. A `Response` can't carry trailers, so send them as headers instead. [ADR 0040](docs/decisions/0040-refuse-response-trailers-by-name.md) has the details.
 
+A response's `content-length` must match the bytes the route wrote, except in a response to `HEAD` or a `304`, which may declare the length of the body HTTP doesn't send, as Go's `http.ServeContent` and `http.FileServer` do. The body of either is left out. [ADR 0042](docs/decisions/0042-allow-lengths-of-unsent-bodies.md) has the details.
+
 ## Errors
 
 Every error polyroute throws is a `PolyrouteError` with a stable `code`:

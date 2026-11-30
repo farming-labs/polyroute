@@ -18,6 +18,7 @@ use tokio::sync::Semaphore;
 
 mod outbound;
 mod python_http;
+mod unsent_body;
 use napi_derive::napi;
 use outbound::OutboundCallback;
 use wasmtime::component::{Component, Linker, ResourceTable};
@@ -256,6 +257,9 @@ struct Host {
     wasi: WasiCtx,
     http: WasiHttpCtx,
     hooks: Hooks,
+    /// Whether the request being handled is a `HEAD` request, for
+    /// [`unsent_body`].
+    head: bool,
 }
 
 impl WasiView for Host {
@@ -361,6 +365,7 @@ impl Route {
         let mut linker = Linker::<Host>::new(engine);
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
             .and_then(|()| wasmtime_wasi_http::p2::add_only_http_to_linker_sync(&mut linker))
+            .and_then(|()| unsent_body::add_to_linker(&mut linker))
             .and_then(|()| python_http::add_to_linker(&mut linker))
             .map_err(|error| napi::Error::from_reason(format!("{error:#}")))?;
         let pre = linker
@@ -464,6 +469,7 @@ impl Worker {
             wasi,
             http: WasiHttpCtx::new(),
             hooks: Hooks::default(),
+            head: false,
         };
         let mut store = Store::new(&self.engine, host);
         let proxy = self.pre.instantiate(&mut store)?;
@@ -513,6 +519,7 @@ impl Worker {
         };
 
         slot.store.data_mut().hooks.outbound = outbound;
+        slot.store.data_mut().head = method == "HEAD";
         let response: Arc<Mutex<Option<GuestResponse>>> = Arc::default();
         let call = (|| -> wasmtime::Result<()> {
             let mut http = slot.store.data_mut().http();

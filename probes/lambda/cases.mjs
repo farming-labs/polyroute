@@ -60,6 +60,10 @@ export async function runCases({ fixture, check }) {
         // A response can't carry trailers, so a declared one is refused.
         assert.equal((await h.request("/?trailer")).status, 500);
         assert.equal((await h.request("/after-write")).status, 200);
+        // A response to HEAD may declare the length of the body it doesn't send.
+        const head = await h.request("/?serve", { method: "HEAD" });
+        assert.equal(head.status, 200);
+        assert.equal(head.headers["content-length"], "11");
       }),
     );
     await check(`Python reuse=${!perRequest} and replacement by bytes sent`, () =>

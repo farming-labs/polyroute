@@ -201,6 +201,28 @@ describe.each([
     expect(denied.headers.get("allow")).toBe("GET, HEAD, POST");
   });
 
+  // A response to HEAD may declare the length of the body it doesn't send.
+  it.each([
+    ["short", "2"],
+    ["long", "10"],
+  ])("answers HEAD with the declared %s content-length", async (testCase, length) => {
+    const response = await route.fetch(
+      new Request(`http://localhost/?case=${testCase}`, { method: "HEAD" }),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-length")).toBe(length);
+    expect(await response.arrayBuffer()).toHaveProperty("byteLength", 0);
+  });
+
+  it("refuses an invalid content-length on HEAD and serves the next request", async () => {
+    await expect(
+      route.fetch(new Request("http://localhost/?case=length", { method: "HEAD" })),
+    ).rejects.toMatchObject({
+      code: runtime === "jco" ? "ROUTE_INVALID_RESPONSE" : "ROUTE_TRAPPED",
+    });
+    expect(await (await request()).text()).toBe(expectedBody);
+  });
+
   it.each(["header-name", "header-value", "forbidden"])(
     "rejects %s headers and serves the next request",
     async (testCase) => {
