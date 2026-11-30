@@ -69,6 +69,40 @@ describe("Fields", () => {
     });
   });
 
+  it("refuses the values wasmtime refuses", () => {
+    for (const value of ["a\x01b", "a\x7fb", "a\x1fb"]) {
+      expect(thrown(() => new Fields().append("x-probe", bytes(value)))).toEqual({
+        tag: "invalid-syntax",
+      });
+    }
+    expect(new Fields().append("x-probe", bytes("a\tb \xe9"))).toBeUndefined();
+    for (const value of ["", "wrong", "+5", " 5", "5 ", "-1", "18446744073709551616"]) {
+      expect(thrown(() => Fields.fromList([["content-length", bytes(value)]]))).toEqual({
+        tag: "invalid-syntax",
+      });
+    }
+    expect(
+      Fields.fromList([["Content-Length", bytes("18446744073709551615")]]).has("content-length"),
+    ).toBe(true);
+  });
+
+  it("takes one content-length, as wasmtime does", () => {
+    const two = [
+      ["content-length", bytes("4")],
+      ["Content-Length", bytes("4")],
+    ] as Array<[string, Uint8Array]>;
+    expect(thrown(() => Fields.fromList(two))).toEqual({ tag: "invalid-syntax" });
+    const fields = Fields.fromList([two[0]!]);
+    expect(thrown(() => fields.append("content-length", bytes("4")))).toEqual({
+      tag: "invalid-syntax",
+    });
+    expect(thrown(() => fields.set("content-length", [bytes("1"), bytes("1")]))).toEqual({
+      tag: "invalid-syntax",
+    });
+    fields.set("content-length", [bytes("7")]);
+    expect(fields.get("content-length").map(text)).toEqual(["7"]);
+  });
+
   it("forbids hop-by-hop headers", () => {
     expect(thrown(() => new Fields().append("Transfer-Encoding", bytes("chunked")))).toEqual({
       tag: "forbidden",

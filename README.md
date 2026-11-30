@@ -397,7 +397,7 @@ embedded runtime doesn't provide. ...
 
 A response whose status is outside 200 to 599 fails with `ROUTE_INVALID_RESPONSE` on both runtimes, since a `Response` can't have it. [ADR 0043](docs/decisions/0043-refuse-statuses-a-response-cant-have.md) has the details.
 
-Hop-by-hop headers (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `host`, and similar) are hidden from routes, and routes can't set them.
+Hop-by-hop headers (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `host`, and similar) are hidden from routes, and routes can't set them. Both runtimes refuse the same header values: a control character other than tab, a `content-length` that isn't a whole number, and a second `content-length` ([ADR 0048](docs/decisions/0048-check-headers-like-wasmtime-on-jco.md)).
 
 A Python route that sets a header the host refuses, such as `connection` or a name with a space, fails with `ROUTE_ERROR`, and the message names the header and says why: `can't send the header connection: routes can't set it`. [ADR 0047](docs/decisions/0047-name-refused-python-headers.md) has the details.
 
