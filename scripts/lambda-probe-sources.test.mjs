@@ -27,7 +27,10 @@ test("the probe's Docker build and provenance carry every addon source it includ
   const sources = await includedSources();
   assert.ok(sources.length > 0, "the probe includes no addon sources");
   const dockerfile = await readFile(path.join(probe, "Dockerfile"), "utf8");
-  const ignore = (await readFile(path.join(probe, "Dockerfile.dockerignore"), "utf8")).split("\n");
+  // Windows checkouts may end lines with CRLF.
+  const ignore = (await readFile(path.join(probe, "Dockerfile.dockerignore"), "utf8")).split(
+    /\r?\n/,
+  );
   const provenance = JSON.parse(await readFile(path.join(probe, "provenance.json"), "utf8"));
   const hashed = provenance.productionSources.map((source) => source.file);
   for (const source of sources) {
