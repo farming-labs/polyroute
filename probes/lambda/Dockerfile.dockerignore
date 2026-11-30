@@ -9,4 +9,5 @@
 !packages/
 !packages/polyroute-wasmtime/
 !packages/polyroute-wasmtime/src/
+!packages/polyroute-wasmtime/src/error_code.rs
 !packages/polyroute-wasmtime/src/python_http.rs

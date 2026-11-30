@@ -8,9 +8,10 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 WORKDIR /build/probes/lambda
 COPY probes/lambda/Cargo.toml probes/lambda/Cargo.lock probes/lambda/policy-cases.json ./
 COPY probes/lambda/src ./src
+COPY packages/polyroute-wasmtime/src/error_code.rs /build/packages/polyroute-wasmtime/src/error_code.rs
 COPY packages/polyroute-wasmtime/src/python_http.rs /build/packages/polyroute-wasmtime/src/python_http.rs
 RUN cargo fmt --all --check \
-    && rustfmt --edition 2024 --check src/core.rs src/route.rs src/outbound.rs /build/packages/polyroute-wasmtime/src/python_http.rs \
+    && rustfmt --edition 2024 --check src/core.rs src/route.rs src/outbound.rs /build/packages/polyroute-wasmtime/src/error_code.rs /build/packages/polyroute-wasmtime/src/python_http.rs \
     && cargo clippy --release --all-targets --locked -- -D warnings \
     && cargo test --release --locked \
     && cargo build --release --locked

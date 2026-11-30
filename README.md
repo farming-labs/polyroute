@@ -425,6 +425,8 @@ Every error polyroute throws is a `PolyrouteError` with a stable `code`:
 
 A trapped request throws from `fetch`, so your framework's error handling decides what the client sees.
 
+A `ROUTE_ERROR` message names the code as `wasi:http` spells it, with the route's message when the code carries one: `HTTP-request-denied`, or `internal-error: ` followed by the message. Both runtimes write it the same way ([ADR 0049](docs/decisions/0049-name-error-codes-like-jco.md)).
+
 ## Performance
 
 For language comparisons, use `node scripts/bench.mjs --matched`. It pairs the Rust prime and relay routes, Go slug route, and Python statistics route with TypeScript implementations of the same workloads. Every paired response must match the same expected bytes. The greeting is a server overhead reference, not a substitute for these workload baselines.

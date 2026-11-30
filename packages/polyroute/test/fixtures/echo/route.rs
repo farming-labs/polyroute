@@ -1,9 +1,18 @@
 use wstd::http::body::IncomingBody;
+use wstd::http::error::WasiHttpErrorCode;
 use wstd::http::server::{Finished, Responder};
 use wstd::http::{IntoBody, Request, Response, StatusCode};
 
 #[wstd::http_server]
 async fn main(mut request: Request<IncomingBody>, responder: Responder) -> Finished {
+    match request.uri().query() {
+        Some("fail=internal") => {
+            let message = "fixture route failed on purpose".to_string();
+            return responder.fail(WasiHttpErrorCode::InternalError(Some(message)));
+        }
+        Some("fail=denied") => return responder.fail(WasiHttpErrorCode::HttpRequestDenied),
+        _ => {}
+    }
     let method = request.method().to_string();
     let path = request
         .uri()

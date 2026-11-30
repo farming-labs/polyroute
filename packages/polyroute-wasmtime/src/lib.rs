@@ -16,6 +16,7 @@ use napi::Env;
 use napi::bindgen_prelude::{Buffer, PromiseRaw};
 use tokio::sync::Semaphore;
 
+mod error_code;
 mod outbound;
 mod python_http;
 use napi_derive::napi;
@@ -542,7 +543,7 @@ impl Worker {
         let taken = response.lock().unwrap().take();
         let collected = match taken {
             None => Err(("no-response", None)),
-            Some(Err(code)) => Err(("error-code", Some(format!("{code:?}")))),
+            Some(Err(code)) => Err(("error-code", Some(error_code::describe(&code)))),
             Some(Ok(response)) => {
                 collect(response).map_err(|(outcome, message)| (outcome, Some(message)))
             }

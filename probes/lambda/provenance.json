@@ -3,7 +3,11 @@
   "productionSources": [
     {
       "file": "packages/polyroute-wasmtime/src/lib.rs",
-      "sha256": "beca3e078a784508f19f9993e03a317dc2c8d31640cec3a34a262611a4d71888"
+      "sha256": "5b2988c43203c4dca715781324b121bd9df7334a774d52413030354225c12a65"
+    },
+    {
+      "file": "packages/polyroute-wasmtime/src/error_code.rs",
+      "sha256": "a2b09f6a4e27f73e8999f32a5cf9f38724857aaf2a6003322434ef528f3d3e0e"
     },
     {
       "file": "packages/polyroute-wasmtime/src/python_http.rs",
@@ -21,6 +25,7 @@
     "ADR 0019 re-reviews the compiler CPU baseline change; extracted worker behavior and runtime compatibility checks are unchanged.",
     "ADR 0024 re-reviews compiling without address maps or symbols; the probe host loads with the same symbol setting, and extracted worker behavior is unchanged.",
     "ADR 0033 re-reviews replacing Python instances by bytes sent; the probe worker counts the same header values and bodies, and its manifests set the same 32 MiB limit for Python routes.",
-    "ADR 0040 re-reviews refusing response trailers; the probe worker's collect refuses a body finished with trailers by name, as the addon's does."
+    "ADR 0040 re-reviews refusing response trailers; the probe worker's collect refuses a body finished with trailers by name, as the addon's does.",
+    "ADR 0049 re-reviews naming error codes as jco does; the probe worker builds the addon's error_code.rs, so a route's error code reads the same."
   ]
 }
