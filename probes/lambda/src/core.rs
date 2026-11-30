@@ -11,6 +11,8 @@ use http_body::Body as _;
 use http_body_util::Full;
 use tokio::sync::Semaphore;
 
+#[path = "../../../packages/polyroute-wasmtime/src/error_code.rs"]
+mod error_code;
 mod outbound;
 #[path = "../../../packages/polyroute-wasmtime/src/python_http.rs"]
 mod python_http;
@@ -350,7 +352,7 @@ impl Worker {
         let taken = response.lock().unwrap().take();
         let collected = match taken {
             None => Err(("no-response", None)),
-            Some(Err(code)) => Err(("error-code", Some(format!("{code:?}")))),
+            Some(Err(code)) => Err(("error-code", Some(error_code::describe(&code)))),
             Some(Ok(response)) => {
                 collect(response).map_err(|(outcome, message)| (outcome, Some(message)))
             }

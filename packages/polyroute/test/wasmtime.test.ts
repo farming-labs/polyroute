@@ -106,6 +106,20 @@ describe("Rust routes in wasmtime", () => {
     );
   });
 
+  // jco's host and wasmtime describe a route's error code the same way.
+  it.each([
+    ["internal", "internal-error: fixture route failed on purpose"],
+    ["denied", "HTTP-request-denied"],
+  ])("names the error code a route answers with (%s)", async (kind, code) => {
+    await expect(
+      routes.echo.fetch(new Request(`http://localhost/api/echo?fail=${kind}`)),
+    ).rejects.toMatchObject({
+      name: "PolyrouteError",
+      code: "ROUTE_ERROR",
+      message: `Route \`echo/route.rs\` answered with the wasi:http error \`${code}\` instead of a response.`,
+    });
+  });
+
   it("sends no body for HEAD but keeps the headers", async () => {
     const response = await routes.echo.fetch(
       new Request("http://localhost/api/echo", { method: "HEAD" }),
