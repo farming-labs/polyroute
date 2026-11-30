@@ -212,22 +212,15 @@ describe.each([
     ["header-name", "bad name: its name or value isn't valid"],
     ["header-value", "x-probe: its name or value isn't valid"],
     ["forbidden", "connection: routes can't set it"],
+    // Each runtime refuses a second `content-length` only once the first is
+    // in, so this checks the entries are tried together.
+    ["two-lengths", "content-length: its name or value isn't valid"],
+    ["length", "content-length: its name or value isn't valid"],
   ])("names a refused %s header and serves the next request", async (testCase, refusal) => {
     await expectRefusedHeader(testCase, refusal);
   });
 
   if (runtime === "wasmtime") {
-    // wasmtime refuses a second `content-length` only once the first is in,
-    // so this checks the entries are tried together.
-    it("names a refused second content-length and serves the next request", async () => {
-      await expectRefusedHeader("two-lengths", "content-length: its name or value isn't valid");
-    });
-
-    // A `content-length` that isn't a number is refused with the headers.
-    it("names a content-length that isn't a number and serves the next request", async () => {
-      await expectRefusedHeader("length", "content-length: its name or value isn't valid");
-    });
-
     it.each(["short", "long"])(
       "preserves native %s content-length validation",
       async (testCase) => {

@@ -440,12 +440,28 @@ function checkName(name: string): string {
   return key;
 }
 
-function checkValue(value: Uint8Array): void {
+// The rules wasmtime-wasi-http applies, so a header is refused the same way
+// on both runtimes: a value has no control character but tab, and no DEL, as
+// the `http` crate requires, and a `content-length` is one or more digits that
+// fit in a u64, set at most once. See ADR 0048.
+const CONTENT_LENGTH = "content-length";
+const MAX_CONTENT_LENGTH = (1n << 64n) - 1n;
+
+function checkValue(key: string, value: Uint8Array): void {
   for (const byte of value) {
-    if (byte === 0x00 || byte === 0x0a || byte === 0x0d) {
+    if ((byte < 0x20 && byte !== 0x09) || byte === 0x7f) {
       throw { tag: "invalid-syntax" } satisfies HeaderError;
     }
   }
+  if (key === CONTENT_LENGTH && !isLength(value)) {
+    throw { tag: "invalid-syntax" } satisfies HeaderError;
+  }
+}
+
+function isLength(value: Uint8Array): boolean {
+  if (value.length === 0) return false;
+  for (const byte of value) if (byte < 0x30 || byte > 0x39) return false;
+  return BigInt(latin1Decode(value)) <= MAX_CONTENT_LENGTH;
 }
 
 export class Fields {
@@ -453,11 +469,7 @@ export class Fields {
 
   static fromList(entries: Array<[string, Uint8Array]>): Fields {
     const fields = new Fields();
-    for (const [name, value] of entries) {
-      const key = checkName(name);
-      checkValue(value);
-      fields.#entries.push([key, value.slice()]);
-    }
+    for (const [name, value] of entries) fields.#add(name, value);
     return fields;
   }
 
@@ -474,7 +486,10 @@ export class Fields {
   set(name: string, values: Uint8Array[]): void {
     this.#ensureMutable();
     const key = checkName(name);
-    values.forEach(checkValue);
+    if (key === CONTENT_LENGTH && values.length > 1) {
+      throw { tag: "invalid-syntax" } satisfies HeaderError;
+    }
+    for (const value of values) checkValue(key, value);
     this.#entries = this.#entries.filter(([entry]) => entry !== key);
     for (const value of values) this.#entries.push([key, value.slice()]);
   }
@@ -487,9 +502,7 @@ export class Fields {
 
   append(name: string, value: Uint8Array): void {
     this.#ensureMutable();
-    const key = checkName(name);
-    checkValue(value);
-    this.#entries.push([key, value.slice()]);
+    this.#add(name, value);
   }
 
   // No method changes a stored value in place, so callers can share them.
@@ -501,6 +514,15 @@ export class Fields {
     const fields = new Fields();
     fields.#entries = this.entries();
     return fields;
+  }
+
+  #add(name: string, value: Uint8Array): void {
+    const key = checkName(name);
+    checkValue(key, value);
+    if (key === CONTENT_LENGTH && this.has(key)) {
+      throw { tag: "invalid-syntax" } satisfies HeaderError;
+    }
+    this.#entries.push([key, value.slice()]);
   }
 
   #ensureMutable(): void {
