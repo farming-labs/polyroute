@@ -1,9 +1,8 @@
 """Private buffered transfers for Python components built for the native host."""
 
 from types import ModuleType
-from typing import Dict
 
-from polyroute import Request, Response, _create_handler
+from polyroute import Request, Response, _create_handler, _RequestHeaders
 from wit_world.imports import native_http, types
 
 
@@ -13,7 +12,7 @@ def create_handler(module: ModuleType) -> type:
 
 def _read_request(request: types.IncomingRequest) -> Request:
     data = native_http.read_request(request)
-    headers: Dict[str, str] = {}
+    headers = _RequestHeaders()
     for key, value in data.headers:
         text = value.decode("latin-1")
         headers[key] = f"{headers[key]}, {text}" if key in headers else text
