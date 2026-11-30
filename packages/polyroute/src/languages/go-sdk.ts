@@ -696,6 +696,9 @@ const SKIP_INFORMATIONAL: Readonly<Record<string, readonly (readonly [string, st
 // the request target alone, and takes `ContentLength` from `Content-Length`,
 // or -1 when a request that can have a body doesn't say. The import edit
 // expects the `strings` import `IGNORE_LATE_HEADERS` adds. See ADR 0039.
+// The SDK also failed every request whose method it has no constant for,
+// such as `PURGE` or a lowercase `patch`, where `net/http` hands the handler
+// any method as it's spelled. See ADR 0046.
 const REQUEST_FIELDS: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
   "wasihttp/adapter_p2.go": [
     ['\t"net/http"\n\t"strings"\n', '\t"net/http"\n\t"strconv"\n\t"strings"\n'],
@@ -723,6 +726,10 @@ const REQUEST_FIELDS: Readonly<Record<string, readonly (readonly [string, string
 		}
 	}
 `,
+    ],
+    [
+      "\tcase types.Method_Other:\n\t\tother := m.Other()\n\t\treturn other, fmt.Errorf(\"unknown http method '%s'\", other)\n",
+      "\tcase types.Method_Other:\n\t\t// polyroute: like net/http's server, any method the host accepts\n\t\t// reaches the handler as it's spelled.\n\t\treturn m.Other(), nil\n",
     ],
   ],
 };
@@ -877,7 +884,7 @@ function applyEdits(
 export const GO_SDK_BINDINGS_DIGEST =
   "7d4bdcd764d9e4b9aebafcbdf1276f27d927b9ac8daf57d2f1b82867aa802a66";
 export const GO_SDK_PATCHED_DIGEST =
-  "e1343e4b2f1dc3a67cef2ca6a1fa4fef32594894d12119d2314557985039a8fe";
+  "434876b2a466c422b42391dde3e96b5446a107c3e405be78f55aea3e286c354c";
 
 /** The same pair for `wit/runtime/runtime.go` in `GO_SDK_RUNTIME_MODULE`. */
 export const GO_SDK_RUNTIME_DIGEST =

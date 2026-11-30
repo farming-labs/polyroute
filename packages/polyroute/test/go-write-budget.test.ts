@@ -100,6 +100,16 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     },
   );
 
+  // net/http's server hands the handler any method token as it's spelled.
+  it.each(["PURGE", "PROPFIND", "patch"])(
+    "serves a %s request, as net/http does",
+    async (method) => {
+      const response = await route.fetch(new Request("http://localhost/other?x=1", { method }));
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(`method=${method}\npath=/other?x=1\n`);
+    },
+  );
+
   // net/http sends the status and headers with the first bytes of the body,
   // and sniffs a content type from them when the handler set none.
   it.each([
