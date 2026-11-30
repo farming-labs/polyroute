@@ -702,8 +702,11 @@ export class OutgoingResponse {
     return this.#status;
   }
 
+  // Any three-digit status, as wasmtime-wasi-http accepts. One a `Response`
+  // can't have fails when the route's response is read, the same way on both
+  // runtimes.
   setStatusCode(status: number): void {
-    if (!Number.isInteger(status) || status < 100 || status > 599) throw undefined;
+    if (!Number.isInteger(status) || status < 100 || status > 999) throw undefined;
     this.#status = status;
   }
 

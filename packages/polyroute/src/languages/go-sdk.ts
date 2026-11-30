@@ -727,6 +727,60 @@ const REQUEST_FIELDS: Readonly<Record<string, readonly (readonly [string, string
   ],
 };
 
+// The SDK drops two errors a handler can't see. It ignores the result of
+// setting the status, so a status the host refuses went out as 200. And when
+// the host refuses a header, such as `Connection`, it returns the error from
+// `Write`, which handlers rarely check, and never sends a response, so the
+// request failed as if the handler hadn't responded. Like `net/http`,
+// `WriteHeader` now panics for a code outside 100 to 999. A header the host
+// refuses answers the request with an `internal-error` that names it. See
+// ADR 0044.
+const REFUSED_RESPONSES: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
+  "wasihttp/adapter_p2.go": [
+    [
+      "func (row *responseOutparamWriter) WriteHeader(statusCode int) {\n",
+      `func (row *responseOutparamWriter) WriteHeader(statusCode int) {
+	// polyroute: net/http's checkWriteHeaderCode.
+	if statusCode < 100 || statusCode > 999 {
+		panic(fmt.Sprintf("invalid WriteHeader code %v", statusCode))
+	}
+`,
+    ],
+    [
+      '\t\t\treturn fmt.Errorf("failed to set header %s: %v", key, result.Err())\n',
+      '\t\t\treturn fmt.Errorf("can\'t send the header %s: %s", key, headerErrorReason(result.Err()))\n',
+    ],
+    [
+      "\tif row.headerErr = row.reconcileHeaders(); row.headerErr != nil {\n\t\treturn\n\t}\n",
+      `	if row.headerErr = row.reconcileHeaders(); row.headerErr != nil {
+		// polyroute: the response can't be sent, and handlers rarely check
+		// the error Write returns, so the host gets it instead.
+		message := witTypes.Some(row.headerErr.Error())
+		result := witTypes.Err[*types.OutgoingResponse](types.MakeErrorCodeInternalError(message))
+		types.ResponseOutparamSet(row.outparam, result)
+		return
+	}
+`,
+    ],
+    [
+      "// newResponseOutparamWriter takes a [types.ResponseOutparam] representing\n",
+      `// polyroute: why the host refused a header.
+func headerErrorReason(err types.HeaderError) string {
+	switch err.Tag() {
+	case types.HeaderError_InvalidSyntax:
+		return "its name or value isn't valid"
+	case types.HeaderError_Forbidden:
+		return "routes can't set it"
+	}
+	return "it can't be set now"
+}
+
+// newResponseOutparamWriter takes a [types.ResponseOutparam] representing
+`,
+    ],
+  ],
+};
+
 /**
  * Makes one of the SDK's `net/http` adapter files open a request body only when
  * the handler reads it. Returns `undefined` for a file the rewrite doesn't
@@ -791,6 +845,15 @@ export function fillRequestFields(name: string, source: string): string | undefi
   return applyEdits(REQUEST_FIELDS[name], source);
 }
 
+/**
+ * Makes the SDK's `net/http` response writer fail a response the host refuses
+ * instead of sending another one. Returns `undefined` for a file the rewrite
+ * doesn't cover, or one where any of its edits doesn't match exactly once.
+ */
+export function failRefusedResponses(name: string, source: string): string | undefined {
+  return applyEdits(REFUSED_RESPONSES[name], source);
+}
+
 function applyEdits(
   edits: readonly (readonly [string, string])[] | undefined,
   source: string,
@@ -814,7 +877,7 @@ function applyEdits(
 export const GO_SDK_BINDINGS_DIGEST =
   "7d4bdcd764d9e4b9aebafcbdf1276f27d927b9ac8daf57d2f1b82867aa802a66";
 export const GO_SDK_PATCHED_DIGEST =
-  "000a54a2109c661445d3b3bf5f7d779a46746c0b663bff9c7835f9193b14d4e1";
+  "e1343e4b2f1dc3a67cef2ca6a1fa4fef32594894d12119d2314557985039a8fe";
 
 /** The same pair for `wit/runtime/runtime.go` in `GO_SDK_RUNTIME_MODULE`. */
 export const GO_SDK_RUNTIME_DIGEST =
@@ -862,7 +925,8 @@ export async function rewriteGoSdk(
     const sniffs = Object.hasOwn(SNIFF_CONTENT_TYPE, name);
     const informs = Object.hasOwn(SKIP_INFORMATIONAL, name);
     const fills = Object.hasOwn(REQUEST_FIELDS, name);
-    const edits = reads || batches || responds || lates || sniffs || informs || fills;
+    const refuses = Object.hasOwn(REFUSED_RESPONSES, name);
+    const edits = reads || batches || responds || lates || sniffs || informs || fills || refuses;
     if (!cleans && !pins && !edits) continue;
     original.set(name, source);
     let rewritten = source;
@@ -932,6 +996,16 @@ export async function rewriteGoSdk(
         return {
           files: patched,
           reason: `\`${name}\` builds requests in a way the rewrite doesn't match`,
+        };
+      }
+      rewritten = rewrite;
+    }
+    if (refuses) {
+      const rewrite = failRefusedResponses(name, rewritten);
+      if (rewrite === undefined) {
+        return {
+          files: patched,
+          reason: `\`${name}\` handles refused statuses and headers in a way the rewrite doesn't match`,
         };
       }
       rewritten = rewrite;

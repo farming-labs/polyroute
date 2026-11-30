@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"go.bytecodealliance.org/wasi/wasihttp"
 )
@@ -23,9 +25,27 @@ func init() {
 				r.URL, r.URL.Scheme, r.URL.Host, r.Host, r.ContentLength, body)
 			return
 		}
+		if r.URL.Query().Has("serve") {
+			// Answers HEAD with the length of the body it doesn't send, and
+			// handles ranges and conditional requests.
+			http.ServeContent(w, r, "hello.txt", time.Unix(1700000000, 0), strings.NewReader("hello world"))
+			return
+		}
 		if r.URL.Query().Has("silent") {
 			// Sets a header and returns without writing anything.
 			w.Header().Set("x-served-by", "go")
+			return
+		}
+		if r.URL.Query().Has("refused") {
+			// The host can't send a hop-by-hop header.
+			w.Header().Set("Connection", "close")
+			w.Write([]byte("ok"))
+			return
+		}
+		if code, err := strconv.Atoi(r.URL.Query().Get("status")); err == nil {
+			// net/http sends any status from 100 to 999.
+			w.WriteHeader(code)
+			w.Write([]byte("ok"))
 			return
 		}
 		if code, err := strconv.Atoi(r.URL.Query().Get("informational")); err == nil {

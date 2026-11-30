@@ -525,6 +525,14 @@ describe("Go routes", () => {
     });
   });
 
+  it("keeps what a panic says when its stack trace is longer than the stderr kept", async () => {
+    const deep = routes.goPanic.fetch(new Request("http://localhost/?deep"));
+    await expect(deep).rejects.toMatchObject({
+      code: "ROUTE_TRAPPED",
+      message: expect.stringContaining("panic: fixture route panicked deep on purpose\n…\n"),
+    });
+  });
+
   it("replaces an instance after it has served GO_REQUESTS_PER_INSTANCE requests", async () => {
     const counts = [];
     for (let index = 0; index <= GO_REQUESTS_PER_INSTANCE; index++) {
