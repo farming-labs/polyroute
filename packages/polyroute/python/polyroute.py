@@ -242,9 +242,13 @@ def _read_body(request: types.IncomingRequest) -> bytes:
 
 
 def _send(response: Response, response_out: types.ResponseOutparam) -> None:
-    fields = types.Fields.from_list(
-        [(name.lower(), value.encode("latin-1")) for name, value in response.headers]
-    )
+    entries = [(name.lower(), value.encode("latin-1")) for name, value in response.headers]
+    try:
+        fields = types.Fields.from_list(entries)
+    except Err:
+        message = _refused_header(entries)
+        types.ResponseOutparam.set(response_out, Err(types.ErrorCode_InternalError(message)))
+        return
     outgoing = types.OutgoingResponse(fields)
     outgoing.set_status_code(response.status)
     body = outgoing.body()
@@ -254,3 +258,24 @@ def _send(response: Response, response_out: types.ResponseOutparam) -> None:
         for start in range(0, len(data), _WRITE_CHUNK):
             stream.blocking_write_and_flush(data[start : start + _WRITE_CHUNK])
     types.OutgoingBody.finish(body, None)
+
+
+def _refused_header(entries: List[Tuple[str, bytes]]) -> str:
+    """Says which of `entries` the host refused, and why, as the Go adapter does.
+
+    `Fields.from_list` doesn't say which entry it refused, so they're added
+    again one at a time, which only a refused response pays for.
+    """
+    with types.Fields() as fields:
+        for name, value in entries:
+            try:
+                fields.append(name, value)
+            except Err as error:
+                if isinstance(error.value, types.HeaderError_Forbidden):
+                    reason = "routes can't set it"
+                elif isinstance(error.value, types.HeaderError_InvalidSyntax):
+                    reason = "its name or value isn't valid"
+                else:
+                    reason = "it can't be set now"
+                return f"can't send the header {name}: {reason}"
+    return "can't send the response's headers"

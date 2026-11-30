@@ -7,7 +7,7 @@
     },
     {
       "file": "packages/polyroute-wasmtime/src/python_http.rs",
-      "sha256": "98a389a5828def1831390ff360209be389ad4479e808672100f30b06c32ee322"
+      "sha256": "acdda39e611ab20e4aac9a96e7b4c279ab6e1c5c7b172ddb44768a93ec159344"
     },
     {
       "file": "packages/polyroute/src/runtime/outbound.ts",
@@ -21,6 +21,7 @@
     "ADR 0019 re-reviews the compiler CPU baseline change; extracted worker behavior and runtime compatibility checks are unchanged.",
     "ADR 0024 re-reviews compiling without address maps or symbols; the probe host loads with the same symbol setting, and extracted worker behavior is unchanged.",
     "ADR 0033 re-reviews replacing Python instances by bytes sent; the probe worker counts the same header values and bodies, and its manifests set the same 32 MiB limit for Python routes.",
-    "ADR 0040 re-reviews refusing response trailers; the probe worker's collect refuses a body finished with trailers by name, as the addon's does."
+    "ADR 0040 re-reviews refusing response trailers; the probe worker's collect refuses a body finished with trailers by name, as the addon's does.",
+    "ADR 0047 re-reviews naming refused Python response headers; the probe worker builds the addon's python_http.rs, so a refused header answers with the same internal-error."
   ]
 }

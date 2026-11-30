@@ -397,6 +397,8 @@ embedded runtime doesn't provide. ...
 
 Hop-by-hop headers (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `host`, and similar) are hidden from routes, and routes can't set them.
 
+A Python route that sets a header the host refuses, such as `connection` or a name with a space, fails with `ROUTE_ERROR`, and the message names the header and says why: `can't send the header connection: routes can't set it`. [ADR 0047](docs/decisions/0047-name-refused-python-headers.md) has the details.
+
 A response finished with trailers fails with `ROUTE_INVALID_RESPONSE`, and the message names them. A `Response` can't carry trailers, so send them as headers instead. [ADR 0040](docs/decisions/0040-refuse-response-trailers-by-name.md) has the details.
 
 ## Errors

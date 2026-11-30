@@ -201,16 +201,34 @@ describe.each([
     expect(denied.headers.get("allow")).toBe("GET, HEAD, POST");
   });
 
-  it.each(["header-name", "header-value", "forbidden"])(
-    "rejects %s headers and serves the next request",
-    async (testCase) => {
-      await expect(request(testCase)).rejects.toMatchObject({ code: "ROUTE_TRAPPED" });
-      expect(await (await request()).text()).toBe(expectedBody);
-    },
-  );
+  const expectRefusedHeader = async (testCase: string, refusal: string) => {
+    const error = await request(testCase).catch((error: unknown) => error);
+    expect(error).toMatchObject({ code: "ROUTE_ERROR" });
+    expect((error as Error).message).toContain(`can't send the header ${refusal}`);
+    expect(await (await request()).text()).toBe(expectedBody);
+  };
+
+  it.each([
+    ["header-name", "bad name: its name or value isn't valid"],
+    ["header-value", "x-probe: its name or value isn't valid"],
+    ["forbidden", "connection: routes can't set it"],
+  ])("names a refused %s header and serves the next request", async (testCase, refusal) => {
+    await expectRefusedHeader(testCase, refusal);
+  });
 
   if (runtime === "wasmtime") {
-    it.each(["short", "long", "length"])(
+    // wasmtime refuses a second `content-length` only once the first is in,
+    // so this checks the entries are tried together.
+    it("names a refused second content-length and serves the next request", async () => {
+      await expectRefusedHeader("two-lengths", "content-length: its name or value isn't valid");
+    });
+
+    // A `content-length` that isn't a number is refused with the headers.
+    it("names a content-length that isn't a number and serves the next request", async () => {
+      await expectRefusedHeader("length", "content-length: its name or value isn't valid");
+    });
+
+    it.each(["short", "long"])(
       "preserves native %s content-length validation",
       async (testCase) => {
         await expect(request(testCase)).rejects.toMatchObject({ code: "ROUTE_TRAPPED" });
