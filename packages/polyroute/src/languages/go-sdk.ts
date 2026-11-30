@@ -461,6 +461,112 @@ const RESPOND_ON_RETURN: Readonly<Record<string, readonly (readonly [string, str
   ],
 };
 
+// The SDK clears the handler's header map once it sends the headers, and
+// sends anything set in it afterward as trailers, which polyroute refuses, so
+// a middleware that sets a header after the handler wrote failed the request.
+// Like `net/http`, the map stays as it was, a header set afterward is ignored,
+// and only keys the `Trailer` header declared, or that start with
+// `http.TrailerPrefix`, are trailers. A response without trailers no longer
+// makes an empty fields resource either. See ADR 0036.
+const IGNORE_LATE_HEADERS: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
+  "wasihttp/adapter_p2.go": [
+    ['\t"net/http"\n\t"sync"\n', '\t"net/http"\n\t"strings"\n\t"sync"\n'],
+    [
+      "\tstatuscode int\n}\n",
+      "\tstatuscode int\n\n\t// polyroute: the trailers the `Trailer` header declared.\n\ttrailers []string\n}\n",
+    ],
+    [
+      `	for key, vals := range row.httpHeaders {
+		if result := row.wasiHeaders.Set(key, httpconv.FieldValues(vals)); result.IsErr() {
+			return fmt.Errorf("failed to set header %s: %v", key, result.Err())
+		}
+	}
+
+	// NOTE(lxf): once headers are written we clear them out so they can emit http trailers
+	row.httpHeaders = http.Header{}
+
+	return nil
+`,
+      `	for key, vals := range row.httpHeaders {
+		// polyroute: a key with net/http's TrailerPrefix is a trailer.
+		if strings.HasPrefix(key, http.TrailerPrefix) {
+			continue
+		}
+		if result := row.wasiHeaders.Set(key, httpconv.FieldValues(vals)); result.IsErr() {
+			return fmt.Errorf("failed to set header %s: %v", key, result.Err())
+		}
+	}
+
+	// polyroute: like net/http, the handler's header map stays as it is, and
+	// the trailers are the keys \`Trailer\` declares, as of now.
+	for _, value := range row.httpHeaders["Trailer"] {
+		for _, key := range strings.Split(value, ",") {
+			if key = strings.Trim(key, " \\t"); key != "" {
+				row.trailers = append(row.trailers, http.CanonicalHeaderKey(key))
+			}
+		}
+	}
+
+	return nil
+`,
+    ],
+    [
+      `	maybeTrailers := witTypes.None[*types.Fields]()
+	wasiTrailers := types.MakeFields()
+	for key, vals := range row.httpHeaders {
+		if result := wasiTrailers.Set(key, httpconv.FieldValues(vals)); result.IsErr() {
+			return fmt.Errorf("failed to set trailer %s: %v", key, result.Err())
+		}
+	}
+	if len(row.httpHeaders) > 0 {
+		maybeTrailers = witTypes.Some(wasiTrailers)
+	}
+`,
+      `	// polyroute: sends only the trailers net/http would, and makes no fields
+	// for a response without any.
+	maybeTrailers := witTypes.None[*types.Fields]()
+	if trailers := row.finalTrailers(); len(trailers) > 0 {
+		wasiTrailers := types.MakeFields()
+		for key, vals := range trailers {
+			if result := wasiTrailers.Set(key, httpconv.FieldValues(vals)); result.IsErr() {
+				return fmt.Errorf("failed to set trailer %s: %v", key, result.Err())
+			}
+		}
+		maybeTrailers = witTypes.Some(wasiTrailers)
+	}
+`,
+    ],
+    [
+      "// newResponseOutparamWriter takes a [types.ResponseOutparam] representing\n",
+      `// polyroute: the trailers net/http's finalTrailers would send: keys with
+// TrailerPrefix, and the keys \`Trailer\` declared.
+func (row *responseOutparamWriter) finalTrailers() http.Header {
+	var trailers http.Header
+	for key, vals := range row.httpHeaders {
+		if name, found := strings.CutPrefix(key, http.TrailerPrefix); found {
+			if trailers == nil {
+				trailers = http.Header{}
+			}
+			trailers[name] = vals
+		}
+	}
+	for _, key := range row.trailers {
+		for _, val := range row.httpHeaders[key] {
+			if trailers == nil {
+				trailers = http.Header{}
+			}
+			trailers.Add(key, val)
+		}
+	}
+	return trailers
+}
+
+// newResponseOutparamWriter takes a [types.ResponseOutparam] representing
+`,
+    ],
+  ],
+};
+
 /**
  * Makes one of the SDK's `net/http` adapter files open a request body only when
  * the handler reads it. Returns `undefined` for a file the rewrite doesn't
@@ -488,6 +594,15 @@ export function respondOnReturn(name: string, source: string): string | undefine
   return applyEdits(RESPOND_ON_RETURN[name], source);
 }
 
+/**
+ * Makes the SDK's `net/http` response writer keep the handler's headers and
+ * send only declared trailers. Returns `undefined` for a file the rewrite
+ * doesn't cover, or one where any of its edits doesn't match exactly once.
+ */
+export function ignoreLateHeaders(name: string, source: string): string | undefined {
+  return applyEdits(IGNORE_LATE_HEADERS[name], source);
+}
+
 function applyEdits(
   edits: readonly (readonly [string, string])[] | undefined,
   source: string,
@@ -511,7 +626,7 @@ function applyEdits(
 export const GO_SDK_BINDINGS_DIGEST =
   "7d4bdcd764d9e4b9aebafcbdf1276f27d927b9ac8daf57d2f1b82867aa802a66";
 export const GO_SDK_PATCHED_DIGEST =
-  "fe51d86d313b9db606d3ae119dda789f328fd9d442388a0e7ee00729fecce0e3";
+  "bd89b63a3dfb9768e9245c41fa44b585ccffc4036e0d3a91817c6047f4c73dd5";
 
 /** The same pair for `wit/runtime/runtime.go` in `GO_SDK_RUNTIME_MODULE`. */
 export const GO_SDK_RUNTIME_DIGEST =
@@ -555,7 +670,8 @@ export async function rewriteGoSdk(
     const reads = Object.hasOwn(OPEN_ON_READ, name);
     const batches = Object.hasOwn(BATCH_RESPONSE_WRITES, name);
     const responds = Object.hasOwn(RESPOND_ON_RETURN, name);
-    if (!cleans && !pins && !reads && !batches && !responds) continue;
+    const lates = Object.hasOwn(IGNORE_LATE_HEADERS, name);
+    if (!cleans && !pins && !reads && !batches && !responds && !lates) continue;
     original.set(name, source);
     let rewritten = source;
     if (reads) {
@@ -584,6 +700,16 @@ export async function rewriteGoSdk(
         return {
           files: patched,
           reason: `\`${name}\` calls the handler in a way the rewrite doesn't match`,
+        };
+      }
+      rewritten = rewrite;
+    }
+    if (lates) {
+      const rewrite = ignoreLateHeaders(name, rewritten);
+      if (rewrite === undefined) {
+        return {
+          files: patched,
+          reason: `\`${name}\` sends headers and trailers in a way the rewrite doesn't match`,
         };
       }
       rewritten = rewrite;

@@ -21,6 +21,21 @@ func init() {
 			w.Header().Set("x-served-by", "go")
 			return
 		}
+		if r.URL.Query().Has("late") {
+			// net/http sends the headers as they were at the first write, and
+			// ignores a header set afterward that isn't a declared trailer.
+			w.Header().Set("x-early", "kept")
+			w.Write([]byte("early="))
+			w.Header().Set("x-late", "1")
+			w.Write([]byte(w.Header().Get("x-early")))
+			return
+		}
+		if r.URL.Query().Has("trailer") {
+			w.Header().Set("trailer", "x-checksum")
+			w.Write([]byte("ok"))
+			w.Header().Set("x-checksum", "abc")
+			return
+		}
 		if r.URL.Query().Has("panic") {
 			w.Header().Set("x-served-by", "go")
 			panic("the handler panicked")
