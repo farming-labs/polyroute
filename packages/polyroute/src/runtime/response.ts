@@ -5,6 +5,47 @@ import { PolyrouteError } from "../errors.js";
 /** How many of a request's last stderr lines a `ROUTE_TRAPPED` error carries. */
 export const STDERR_TAIL_LINES = 20;
 
+/** Go starts a panic's report with one of these, before its stack trace. */
+const GO_PANIC_START = /^(?:panic|fatal error): /;
+const GO_PANIC_START_LINES = 4;
+
+/**
+ * The last `STDERR_TAIL_LINES` lines a request wrote to stderr, for a
+ * `ROUTE_TRAPPED` error. A Go panic's report says what went wrong first and
+ * then prints a stack trace, which can push that first part out of the tail,
+ * so it's kept too: up to `GO_PANIC_START_LINES` lines, until a blank one.
+ */
+export class StderrTail {
+  readonly #lines: string[] = [];
+  #panic: string[] = [];
+  #inPanicStart = false;
+  /** Lines written since the panic started, counting its first. */
+  #sincePanic = 0;
+
+  push(line: string): void {
+    if (GO_PANIC_START.test(line)) {
+      this.#panic = [line];
+      this.#inPanicStart = true;
+      this.#sincePanic = 0;
+    } else if (this.#inPanicStart && line !== "" && this.#panic.length < GO_PANIC_START_LINES) {
+      this.#panic.push(line);
+    } else {
+      this.#inPanicStart = false;
+    }
+    this.#sincePanic++;
+    this.#lines.push(line);
+    if (this.#lines.length > STDERR_TAIL_LINES) this.#lines.shift();
+  }
+
+  /** The tail, after whatever start of a Go panic it no longer holds. */
+  lines(): string[] {
+    const gone = this.#panic.length === 0 ? 0 : this.#sincePanic - STDERR_TAIL_LINES;
+    if (gone <= 0) return [...this.#lines];
+    const kept = this.#panic.slice(0, gone);
+    return gone > kept.length ? [...kept, "…", ...this.#lines] : [...kept, ...this.#lines];
+  }
+}
+
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 export function trappedError(
