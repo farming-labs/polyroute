@@ -182,8 +182,8 @@ def POST(request: Request) -> Response:
 
 The `polyroute` module comes with the package. It provides:
 
-- `Request`, with `method`, `url`, `path`, `query` (a dict of the first value per key), `headers` (a dict with lowercase names), `body` (bytes), `text()`, and `json()`.
-  polyroute reads the URL, headers, and body from the host the first time the handler uses each, so a handler doesn't pay for what it doesn't read ([ADR 0032](docs/decisions/0032-read-python-requests-on-first-use.md)).
+- `Request`, with `method`, `url`, `path`, `query` (a dict of the first value per key), `headers` (a dict with lowercase names, where `get`, `[]`, and `in` ignore case, so `request.headers.get("Content-Type")` works), `body` (bytes), `text()`, and `json()`.
+  polyroute reads the URL, headers, and body from the host the first time the handler uses each, so a handler doesn't pay for what it doesn't read ([ADR 0032](docs/decisions/0032-read-python-requests-on-first-use.md)). [ADR 0041](docs/decisions/0041-look-up-python-request-fields-like-fetch.md) covers the lookups.
 - `Response(body=None, status=200, headers=None)`, where `body` may be `str`, `bytes`, or `None`. There's also `Response.json(data, status=200, headers=None)`.
 
 A method the route doesn't define gets `405` with an `allow` header, and `HEAD` falls back to `GET`. A handler can be `async def`, to [send requests](#outbound-requests) with `polyroute_fetch`.
@@ -212,7 +212,7 @@ Each route keeps one instance of its component and hands it every request, one a
 
 - **Global state persists between requests:** a `static` in Rust, a package-level variable in Go, a module global in Python. Use it for caches and lookup tables, and don't leave one request's data in it for the next.
 - **A trap throws the instance away.** After a panic or an uncaught exception, the next request starts a new instance, so a trap can't affect later requests.
-- **Output belongs to its request.** What a route writes to stdout and stderr goes to the console. The stderr in a `ROUTE_TRAPPED` error is only from the request that trapped.
+- **Output belongs to its request.** What a route writes to stdout and stderr goes to the console. The stderr in a `ROUTE_TRAPPED` error is only from the request that trapped: its last 20 lines, and, when a Go panic's stack trace is longer than that, the panic's first lines, which say what went wrong ([ADR 0045](docs/decisions/0045-keep-go-panic-messages-in-trap-errors.md)).
 - **An instance's memory stays allocated** while the process runs: once per route, or once per instance a route that sends requests has started.
 - **A Go instance is replaced after 1,000 requests.** Upstream, Go's WASI bindings (`go.bytecodealliance.org/pkg` v0.4.1) pin every buffer the host writes into the guest and never release it, so a Go instance's memory grows with every request. The modules polyroute builds against release those buffers ([ADR 0029](docs/decisions/0029-hold-go-host-buffers-instead-of-pinning.md)), but a route can still build against the stock ones, so the limit stays for now. A package-level variable in a Go route lasts at most 1,000 requests.
 - **A Python instance is replaced once it has sent 32 MiB.** componentize-py 0.25 leaks every `bytes` value a route passes to the host, so a Python instance's memory grows by the response bodies, header values, and request bodies it sends. The runtime counts those bytes and starts a new instance after 32 MiB, which takes about 6 ms. A route that sends 64 KB responses gets a new instance every 512 requests, and one that sends 1 KB JSON every 32,000 or so. A module global in a Python route lasts until then ([ADR 0033](docs/decisions/0033-replace-python-instances-by-bytes-sent.md)).
@@ -400,6 +400,8 @@ A response whose status is outside 200 to 599 fails with `ROUTE_INVALID_RESPONSE
 Hop-by-hop headers (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `host`, and similar) are hidden from routes, and routes can't set them.
 
 A response finished with trailers fails with `ROUTE_INVALID_RESPONSE`, and the message names them. A `Response` can't carry trailers, so send them as headers instead. [ADR 0040](docs/decisions/0040-refuse-response-trailers-by-name.md) has the details.
+
+A response's `content-length` must match the bytes the route wrote, except in a response to `HEAD` or a `304`, which may declare the length of the body HTTP doesn't send, as Go's `http.ServeContent` and `http.FileServer` do. The body of either is left out. [ADR 0042](docs/decisions/0042-allow-lengths-of-unsent-bodies.md) has the details.
 
 ## Errors
 

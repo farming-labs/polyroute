@@ -51,6 +51,24 @@ _READ_CHUNK = 65536
 Headers = Union[Mapping[str, str], Iterable[Tuple[str, str]]]
 
 
+def _lower(name: Any) -> Any:
+    return name.lower() if isinstance(name, str) else name
+
+
+class _RequestHeaders(dict):
+    """A request's headers, under lowercase names. Looking one up ignores case,
+    as it does in a `fetch` `Headers` object."""
+
+    def __getitem__(self, name: str) -> str:
+        return super().__getitem__(_lower(name))
+
+    def __contains__(self, name: object) -> bool:
+        return super().__contains__(_lower(name))
+
+    def get(self, name: str, default: Any = None) -> Any:
+        return super().get(_lower(name), default)
+
+
 class Request:
     """An incoming request.
 
@@ -61,7 +79,11 @@ class Request:
     def __init__(self, method: str, url: str, headers: Dict[str, str], body: bytes) -> None:
         self.method = method
         self.url = url
-        self.headers = headers
+        self.headers = (
+            headers
+            if isinstance(headers, _RequestHeaders)
+            else _RequestHeaders((name.lower(), value) for name, value in headers.items())
+        )
         self.body = body
 
     @cached_property
@@ -70,7 +92,11 @@ class Request:
 
     @cached_property
     def query(self) -> Dict[str, str]:
-        return dict(parse_qsl(urlsplit(self.url).query, keep_blank_values=True))
+        # The first value of a repeated key, as `URLSearchParams.get` returns.
+        query: Dict[str, str] = {}
+        for name, value in parse_qsl(urlsplit(self.url).query, keep_blank_values=True):
+            query.setdefault(name, value)
+        return query
 
     def text(self) -> str:
         return self.body.decode("utf-8")
@@ -217,7 +243,7 @@ def _read_url(request: types.IncomingRequest) -> str:
 
 
 def _read_headers(request: types.IncomingRequest) -> Dict[str, str]:
-    headers: Dict[str, str] = {}
+    headers = _RequestHeaders()
     with request.headers() as fields:
         for key, value in fields.entries():
             text = value.decode("latin-1")

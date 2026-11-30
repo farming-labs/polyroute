@@ -5,7 +5,7 @@ import type { FetchHandler, InstanceMode, WasiHttpRoute } from "./index.js";
 import { createOutboundPolicy, type OutboundOptions } from "./outbound.js";
 import { createNativeOutbound } from "./wasmtime-outbound.js";
 import {
-  STDERR_TAIL_LINES,
+  StderrTail,
   assertFinalStatus,
   assertInstanceLimit,
   createResponse,
@@ -163,8 +163,10 @@ export function createWasmtimeHandler(options: WasmtimeHandlerOptions): WasiHttp
         break;
       case "trap": {
         const pathname = new URL(request.url).pathname;
-        const tail = stderr.slice(-STDERR_TAIL_LINES);
-        throw trappedError(route, request.method, pathname, tail, new Error(result.message ?? ""));
+        const tail = new StderrTail();
+        for (const line of stderr) tail.push(line);
+        const message = new Error(result.message ?? "");
+        throw trappedError(route, request.method, pathname, tail.lines(), message);
       }
       case "instantiation-failed":
         throw new PolyrouteError(

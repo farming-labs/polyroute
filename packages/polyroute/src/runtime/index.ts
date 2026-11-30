@@ -17,7 +17,7 @@ import {
 } from "./host.js";
 import { createOutboundPolicy, type OutboundOptions, type OutboundPolicy } from "./outbound.js";
 import {
-  STDERR_TAIL_LINES,
+  StderrTail,
   assertFinalStatus,
   assertInstanceLimit,
   createResponse,
@@ -323,12 +323,11 @@ export function createWasiHttpHandler(options: WasiHttpHandlerOptions): WasiHttp
     const body =
       request.body === null ? new Uint8Array(0) : new Uint8Array(await request.arrayBuffer());
 
-    const stderrTail: string[] = [];
+    const stderrTail = new StderrTail();
     const stdout = createLineSink((line) => console.log(line));
     const stderr = createLineSink((line) => {
       console.error(line);
       stderrTail.push(line);
-      if (stderrTail.length > STDERR_TAIL_LINES) stderrTail.shift();
     });
 
     // An acquired instance serves only this request until it's released.
@@ -358,7 +357,7 @@ export function createWasiHttpHandler(options: WasiHttpHandlerOptions): WasiHttp
       // A trapped instance can't be trusted or even called again.
       retire(slot);
       stderr.end();
-      throw trappedError(route, request.method, url.pathname, stderrTail, error);
+      throw trappedError(route, request.method, url.pathname, stderrTail.lines(), error);
     } finally {
       controller?.abort(ROUTE_ANSWERED);
       if (slot.outbound !== undefined) slot.outbound.signal = undefined;
