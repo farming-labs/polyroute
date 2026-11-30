@@ -16,6 +16,15 @@ func init() {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if r.URL.Query().Has("silent") {
+			// Sets a header and returns without writing anything.
+			w.Header().Set("x-served-by", "go")
+			return
+		}
+		if r.URL.Query().Has("panic") {
+			w.Header().Set("x-served-by", "go")
+			panic("the handler panicked")
+		}
 		if r.URL.Query().Has("reuse") {
 			// Each write reuses the memory the one before it wrote from.
 			line := make([]byte, 0, 32)

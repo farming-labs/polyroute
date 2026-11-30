@@ -68,6 +68,19 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     expect(body.equals(Buffer.from(Array.from({ length }, (_, index) => index % 251)))).toBe(true);
   });
 
+  // net/http sends a handler's status and headers with an empty body when it
+  // returns without writing.
+  it.each(["GET", "POST"])("answers a %s handler that writes nothing", async (method) => {
+    const response = await route.fetch(new Request("http://localhost/?silent", { method }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-served-by")).toBe("go");
+    expect(await response.arrayBuffer()).toHaveProperty("byteLength", 0);
+  });
+
+  it("sends nothing for a handler that panics before writing", async () => {
+    await expect(route.fetch(new Request("http://localhost/?panic"))).rejects.toThrow();
+  });
+
   it("keeps serving after the boundary checks", async () => {
     const response = await route.fetch(new Request("http://localhost/after-write"));
     expect(response.status).toBe(200);

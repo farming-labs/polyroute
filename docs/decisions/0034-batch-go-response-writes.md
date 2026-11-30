@@ -30,7 +30,7 @@ The code is in [`go-sdk.ts`](../../packages/polyroute/src/languages/go-sdk.ts).
 - **A client gets the same response.** The body is assembled from the same bytes in the same order, and both runtimes already waited for the whole body.
 - **A handler can reuse its buffer.** `Write` copies what it holds, as `io.Writer` requires, and a large write is sent before `Write` returns.
 - **Memory.** The writer holds at most 64 KiB plus one write, on top of the copy the host keeps anyway.
-- **What doesn't change.** The writer doesn't implement `http.Flusher`, before or after, so no handler could flush a partial response. A handler that never writes still sends no response, as before.
+- **What doesn't change.** The writer doesn't implement `http.Flusher`, before or after, so no handler could flush a partial response. A handler that never writes still sends no response, as before; [0035](0035-send-go-responses-without-writes.md) changes that.
 
 ## Verification
 

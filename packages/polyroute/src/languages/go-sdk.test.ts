@@ -18,6 +18,7 @@ import {
   prepareGoSdkPatch,
   preparePatchedGoRuntime,
   preparePatchedGoSdk,
+  respondOnReturn,
   rewriteGoRuntime,
   rewriteGoSdk,
 } from "./go-sdk.js";
@@ -189,7 +190,7 @@ describe("the pinned SDK", () => {
   it("rewrites every resource cleanup and every pinned WASIp2 binding", async () => {
     const { files, reason } = await rewriteGoSdk(moduleDir);
     expect(reason).toBeUndefined();
-    expect(files.size).toBe(26);
+    expect(files.size).toBe(27);
     const http = files.get("imports/wasi_http_0_2_8_types/wit_bindings.go")!;
     expect(http.split("self.cleanup.Stop()").length - 1).toBe(22);
     expect(http).toContain("witRuntime.AllocateHeld(");
@@ -252,6 +253,25 @@ describe("the pinned SDK", () => {
     expect(changed).not.toBe(opened);
     expect(batchResponseWrites("wasihttp/adapter_p2.go", changed)).toBeUndefined();
     expect(batchResponseWrites("wasihttp/server_p2.go", opened)).toBeUndefined();
+  });
+
+  it("sends a response when the handler writes nothing", async () => {
+    const { files } = await rewriteGoSdk(moduleDir);
+    expect(files.get("wasihttp/server_p2.go")).toContain(
+      "\thandlerFn(httpRes, httpReq)\n\t// polyroute: sends the status and headers if the handler wrote nothing.\n\thttpRes.headerOnce.Do(httpRes.reconcile)\n}\n",
+    );
+  });
+
+  it("doesn't rewrite a server it doesn't recognize", async () => {
+    const source = await readFile(path.join(moduleDir, "wasihttp/server_p2.go"), "utf8");
+    expect(respondOnReturn("wasihttp/server_p2.go", source)).toContain("httpRes.reconcile");
+    const changed = source.replace(
+      "\thandlerFn(httpRes, httpReq)\n",
+      "\thandlerFn(httpRes, httpReq)\n\n",
+    );
+    expect(changed).not.toBe(source);
+    expect(respondOnReturn("wasihttp/server_p2.go", changed)).toBeUndefined();
+    expect(respondOnReturn("wasihttp/adapter_p2.go", source)).toBeUndefined();
   });
 
   it("writes one patched copy and reuses it", async () => {
