@@ -77,6 +77,32 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     expect(await response.arrayBuffer()).toHaveProperty("byteLength", 0);
   });
 
+  // net/http sends the status and headers with the first bytes of the body,
+  // and sniffs a content type from them when the handler set none.
+  it.each([
+    ["html", "GET", 200, "text/html; charset=utf-8"],
+    ["html", "HEAD", 200, "text/html; charset=utf-8"],
+    ["png", "GET", 200, "image/png"],
+    ["set", "GET", 200, "application/x-custom"],
+    ["suppressed", "GET", 200, null],
+    ["encoded", "GET", 200, null],
+    ["no-content", "GET", 204, null],
+    ["empty", "GET", 202, null],
+  ])("sends the content type net/http would for %s (%s)", async (kind, method, status, type) => {
+    const response = await route.fetch(new Request(`http://localhost/?sniff=${kind}`, { method }));
+    expect(response.status).toBe(status);
+    expect(response.headers.get("content-type")).toBe(type);
+  });
+
+  it("sends the headers as they were when the handler called WriteHeader", async () => {
+    const response = await route.fetch(new Request("http://localhost/?sniff=snapshot"));
+    expect(response.status).toBe(201);
+    expect(response.headers.get("x-before")).toBe("1");
+    expect(response.headers.has("x-after")).toBe(false);
+    expect(response.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await response.text()).toBe("a,b");
+  });
+
   // A middleware that sets a header after the handler has written, which
   // net/http ignores.
   it("ignores a header set after the response has started", async () => {

@@ -22,6 +22,7 @@ import {
   respondOnReturn,
   rewriteGoRuntime,
   rewriteGoSdk,
+  sniffContentType,
 } from "./go-sdk.js";
 import { GO_WASI_VERSION } from "./go.js";
 import { runTool } from "./process.js";
@@ -259,7 +260,7 @@ describe("the pinned SDK", () => {
   it("sends a response when the handler writes nothing", async () => {
     const { files } = await rewriteGoSdk(moduleDir);
     expect(files.get("wasihttp/server_p2.go")).toContain(
-      "\thandlerFn(httpRes, httpReq)\n\t// polyroute: sends the status and headers if the handler wrote nothing.\n\thttpRes.headerOnce.Do(httpRes.reconcile)\n}\n",
+      "\thandlerFn(httpRes, httpReq)\n\t// polyroute: sends the status and headers if the writer hasn't yet, with\n\t// the bytes it holds.\n\thttpRes.start(httpRes.pending)\n}\n",
     );
   });
 
@@ -296,6 +297,36 @@ describe("the pinned SDK", () => {
     expect(changed).not.toBe(source);
     expect(ignoreLateHeaders("wasihttp/adapter_p2.go", changed)).toBeUndefined();
     expect(ignoreLateHeaders("wasihttp/server_p2.go", source)).toBeUndefined();
+  });
+
+  it("sends the status and headers with the first bytes of the body", async () => {
+    const { files } = await rewriteGoSdk(moduleDir);
+    const adapter = files.get("wasihttp/adapter_p2.go")!;
+    expect(adapter).toContain("\trow.sentHeader = row.httpHeaders.Clone()\n");
+    expect(adapter).toContain('row.sentHeader.Set("Content-Type", http.DetectContentType(p))');
+    expect(adapter).toContain("\tfor key, vals := range row.sentHeader {\n");
+    expect(adapter).not.toContain("NOTE(lxf): If this is the first write");
+  });
+
+  it("doesn't rewrite a writer it doesn't recognize for sniffing", async () => {
+    const name = "wasihttp/adapter_p2.go";
+    const source = await readFile(path.join(moduleDir, name), "utf8");
+    // The edits apply to the file as the earlier rewrites leave it.
+    const before = ignoreLateHeaders(
+      name,
+      batchResponseWrites(name, openRequestBodiesOnRead(name, source)!)!,
+    )!;
+    expect(sniffContentType(name, before)).toContain(
+      "func (row *responseOutparamWriter) start(p []byte) error {",
+    );
+    const changed = before.replace(
+      "\trow.headerOnce.Do(row.reconcile)\n",
+      "\trow.headerOnce.Do(row.reconcile) \n",
+    );
+    expect(changed).not.toBe(before);
+    expect(sniffContentType(name, changed)).toBeUndefined();
+    expect(sniffContentType(name, source)).toBeUndefined();
+    expect(sniffContentType("wasihttp/streams_p2.go", before)).toBeUndefined();
   });
 
   it("writes one patched copy and reuses it", async () => {

@@ -21,6 +21,37 @@ func init() {
 			w.Header().Set("x-served-by", "go")
 			return
 		}
+		if kind := r.URL.Query().Get("sniff"); kind != "" {
+			// net/http sniffs a content type from the first bytes of the body
+			// when the handler sets none.
+			switch kind {
+			case "html":
+				w.Write([]byte("<"))
+				w.Write([]byte("!doctype html><p>hi"))
+			case "png":
+				w.Write(append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 70000)...))
+			case "set":
+				w.Header().Set("content-type", "application/x-custom")
+				w.Write([]byte("<html>"))
+			case "suppressed":
+				w.Header()["Content-Type"] = nil
+				w.Write([]byte("<html>"))
+			case "encoded":
+				w.Header().Set("content-encoding", "identity")
+				w.Write([]byte("<html>"))
+			case "no-content":
+				w.WriteHeader(http.StatusNoContent)
+			case "empty":
+				w.WriteHeader(http.StatusAccepted)
+			case "snapshot":
+				w.Header().Set("x-before", "1")
+				w.WriteHeader(http.StatusCreated)
+				w.Header().Set("x-after", "1")
+				w.Header().Set("content-type", "text/csv")
+				w.Write([]byte("a,b"))
+			}
+			return
+		}
 		if r.URL.Query().Has("late") {
 			// net/http sends the headers as they were at the first write, and
 			// ignores a header set afterward that isn't a declared trailer.
