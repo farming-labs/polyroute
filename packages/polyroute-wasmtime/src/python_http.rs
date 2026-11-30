@@ -107,6 +107,7 @@ fn send_response(
     outparam: Resource<HostResponseOutparam>,
     response: ResponseData,
 ) -> wasmtime::Result<()> {
+    let head = host.head;
     let mut http = host.http();
     let fields = types::HostFields::from_list(&mut http, response.headers)
         .map_err(|error| format_err!("invalid response headers: {error}"))?;
@@ -117,7 +118,7 @@ fn send_response(
         response.status,
     )?
     .map_err(|()| format_err!("invalid response status"))?;
-    let body = types::HostOutgoingResponse::body(&mut http, Resource::new_borrow(outgoing.rep()))?
+    let body = crate::unsent_body::body(&mut http, head, Resource::new_borrow(outgoing.rep()))?
         .map_err(|()| format_err!("invalid response body or content-length"))?;
     types::HostResponseOutparam::set(&mut http, outparam, Ok(outgoing))?;
     let stream = types::HostOutgoingBody::write(&mut http, Resource::new_borrow(body.rep()))?
@@ -150,6 +151,7 @@ mod tests {
             wasi: WasiCtxBuilder::new().build(),
             http: WasiHttpCtx::new(),
             hooks: crate::Hooks::default(),
+            head: false,
         }
     }
 

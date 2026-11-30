@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"go.bytecodealliance.org/wasi/wasihttp"
 )
@@ -21,6 +23,12 @@ func init() {
 			// target, and ContentLength comes from Content-Length.
 			fmt.Fprintf(w, "url=%s scheme=%q urlhost=%q host=%s length=%d body=%s",
 				r.URL, r.URL.Scheme, r.URL.Host, r.Host, r.ContentLength, body)
+			return
+		}
+		if r.URL.Query().Has("serve") {
+			// Answers HEAD with the length of the body it doesn't send, and
+			// handles ranges and conditional requests.
+			http.ServeContent(w, r, "hello.txt", time.Unix(1700000000, 0), strings.NewReader("hello world"))
 			return
 		}
 		if r.URL.Query().Has("silent") {

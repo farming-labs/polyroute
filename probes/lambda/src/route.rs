@@ -283,6 +283,7 @@ impl NativeRoute {
             let mut linker = Linker::<Host>::new(engine);
             wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
             wasmtime_wasi_http::p2::add_only_http_to_linker_sync(&mut linker)?;
+            unsent_body::add_to_linker(&mut linker)?;
             python_http::add_to_linker(&mut linker)?;
             let pre = ProxyPre::new(linker.instantiate_pre(&component)?)?;
             Ok(Worker {
@@ -417,13 +418,16 @@ impl NativeRoute {
         if self.server_timing {
             response = response.header("server-timing", self.timing(arrived, &result));
         }
+        // A response to HEAD, or a 304, may declare the length of the body it
+        // doesn't send (ADR 0042).
+        let unsent = method == "HEAD" || result.status == 304;
         for [name, value] in result.headers.as_chunks::<2>().0 {
             if name == "content-length" {
                 let length: usize = value
                     .parse()
                     .context("invalid content-length; send a decimal byte count")?;
                 anyhow::ensure!(
-                    length == result.body.len(),
+                    unsent || length == result.body.len(),
                     "content-length mismatch; declare the actual body size"
                 );
             }

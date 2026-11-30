@@ -14,6 +14,8 @@ use tokio::sync::Semaphore;
 mod outbound;
 #[path = "../../../packages/polyroute-wasmtime/src/python_http.rs"]
 mod python_http;
+#[path = "../../../packages/polyroute-wasmtime/src/unsent_body.rs"]
+mod unsent_body;
 use outbound::OutboundContext;
 use wasmtime::component::{Component, Linker, ResourceTable};
 use wasmtime::{Config, Engine, Store};
@@ -160,6 +162,9 @@ struct Host {
     wasi: WasiCtx,
     http: WasiHttpCtx,
     hooks: Hooks,
+    /// Whether the request being handled is a `HEAD` request, for
+    /// [`unsent_body`].
+    head: bool,
 }
 
 impl WasiView for Host {
@@ -250,6 +255,7 @@ impl Worker {
             wasi,
             http: WasiHttpCtx::new(),
             hooks: Hooks::default(),
+            head: false,
         };
         let mut store = Store::new(&self.engine, host);
         let proxy = self.pre.instantiate(&mut store)?;
@@ -309,6 +315,7 @@ impl Worker {
 
         let cancellation = outbound.as_ref().map(|context| context.cancel.clone());
         slot.store.data_mut().hooks.outbound = outbound;
+        slot.store.data_mut().head = method == "HEAD";
         let response: Arc<Mutex<Option<GuestResponse>>> = Arc::default();
         let called = Instant::now();
         let call = (|| -> wasmtime::Result<()> {

@@ -100,6 +100,21 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     },
   );
 
+  // http.ServeContent answers HEAD with the length of the body it doesn't
+  // send, which both runtimes used to refuse.
+  it.each([
+    ["GET", {}, 200, "11", "hello world"],
+    ["HEAD", {}, 200, "11", ""],
+    ["GET", { range: "bytes=0-4" }, 206, "5", "hello"],
+    ["HEAD", { range: "bytes=0-4" }, 206, "5", ""],
+    ["GET", { "if-modified-since": "Wed, 01 Jan 2031 00:00:00 GMT" }, 304, null, ""],
+  ])("serves %s %o with http.ServeContent", async (method, headers, status, length, body) => {
+    const response = await route.fetch(new Request("http://localhost/?serve", { method, headers }));
+    expect(response.status).toBe(status);
+    expect(response.headers.get("content-length")).toBe(length);
+    expect(await response.text()).toBe(body);
+  });
+
   // net/http sends the status and headers with the first bytes of the body,
   // and sniffs a content type from them when the handler set none.
   it.each([

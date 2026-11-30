@@ -122,7 +122,11 @@ export function assertInstanceLimit(name: string, value: number): void {
   }
 }
 
-/** Checks the declared length and leaves out the body where HTTP allows none. */
+/**
+ * Checks the declared length and leaves out the body where HTTP allows none.
+ * A response to `HEAD`, or a `304`, may declare the length of the body it
+ * doesn't send, so only the value is checked.
+ */
 export function createResponse(
   route: string,
   method: string,
@@ -131,7 +135,14 @@ export function createResponse(
   bytes: Uint8Array<ArrayBuffer>,
 ): Response {
   const declaredLength = headers.get("content-length");
-  if (declaredLength !== null && Number(declaredLength) !== bytes.length) {
+  const unsent = method === "HEAD" || status === 304;
+  if (declaredLength !== null && unsent && !/^\d+$/.test(declaredLength)) {
+    throw new PolyrouteError(
+      "ROUTE_INVALID_RESPONSE",
+      `Route \`${route}\` declared \`content-length: ${declaredLength}\`, which isn't a length.`,
+    );
+  }
+  if (declaredLength !== null && !unsent && Number(declaredLength) !== bytes.length) {
     throw new PolyrouteError(
       "ROUTE_INVALID_RESPONSE",
       `Route \`${route}\` declared \`content-length: ${declaredLength}\` but wrote ${bytes.length} bytes.`,
