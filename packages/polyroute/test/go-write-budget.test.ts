@@ -47,6 +47,27 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     },
   );
 
+  // The writer holds small writes until they add up to 64 KiB, sends a large
+  // write at once, and sends at most 1 MiB in one `write`.
+  it.each([
+    ["many small writes", "pieces=20000&size=7"],
+    ["small writes and then a large one", "pieces=10&size=100&tail=200000"],
+    ["one write just under the batch", "pieces=1&size=65535"],
+    ["one write over the batch", "pieces=1&size=70000"],
+    ["writes larger than one write's budget", "pieces=3&size=1500000"],
+    ["an empty write", "pieces=1&size=0"],
+  ])("returns every byte of %s", async (_, query) => {
+    const params = new URLSearchParams(query);
+    const length =
+      Number(params.get("pieces")) * Number(params.get("size") ?? 0) +
+      Number(params.get("tail") ?? 0);
+    const response = await route.fetch(new Request(`http://localhost/?${query}`));
+    expect(response.status).toBe(200);
+    const body = Buffer.from(await response.arrayBuffer());
+    expect(body.length).toBe(length);
+    expect(body.equals(Buffer.from(Array.from({ length }, (_, index) => index % 251)))).toBe(true);
+  });
+
   it("keeps serving after the boundary checks", async () => {
     const response = await route.fetch(new Request("http://localhost/after-write"));
     expect(response.status).toBe(200);

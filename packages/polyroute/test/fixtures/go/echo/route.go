@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 
 	"go.bytecodealliance.org/wasi/wasihttp"
 )
@@ -21,6 +22,29 @@ func init() {
 			for index := range 3 {
 				line = fmt.Appendf(line[:0], "write %d\n", index)
 				w.Write(line)
+			}
+			return
+		}
+		if query := r.URL.Query(); query.Has("pieces") {
+			// Writes `pieces` pieces of `size` bytes, then one of `tail` bytes,
+			// all from one buffer. Byte i of the body is i % 251.
+			pieces, _ := strconv.Atoi(query.Get("pieces"))
+			size, _ := strconv.Atoi(query.Get("size"))
+			tail, _ := strconv.Atoi(query.Get("tail"))
+			buffer := make([]byte, max(size, tail))
+			offset := 0
+			write := func(length int) {
+				for index := range length {
+					buffer[index] = byte((offset + index) % 251)
+				}
+				offset += length
+				w.Write(buffer[:length])
+			}
+			for range pieces {
+				write(size)
+			}
+			if tail > 0 {
+				write(tail)
 			}
 			return
 		}
