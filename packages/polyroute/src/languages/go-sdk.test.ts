@@ -14,6 +14,7 @@ import {
   goflagsSetModfile,
   holdHostBuffers,
   holdReallocations,
+  ignoreLateHeaders,
   openRequestBodiesOnRead,
   prepareGoSdkPatch,
   preparePatchedGoRuntime,
@@ -272,6 +273,29 @@ describe("the pinned SDK", () => {
     expect(changed).not.toBe(source);
     expect(respondOnReturn("wasihttp/server_p2.go", changed)).toBeUndefined();
     expect(respondOnReturn("wasihttp/adapter_p2.go", source)).toBeUndefined();
+  });
+
+  it("keeps the handler's headers and sends only declared trailers", async () => {
+    const { files } = await rewriteGoSdk(moduleDir);
+    const adapter = files.get("wasihttp/adapter_p2.go")!;
+    expect(adapter).not.toContain("row.httpHeaders = http.Header{}");
+    expect(adapter).toContain(
+      "\tif trailers := row.finalTrailers(); len(trailers) > 0 {\n\t\twasiTrailers := types.MakeFields()\n",
+    );
+    expect(adapter).toContain("if strings.HasPrefix(key, http.TrailerPrefix) {");
+    expect(adapter).toContain('\t"net/http"\n\t"strings"\n\t"sync"\n');
+  });
+
+  it("doesn't rewrite headers and trailers it doesn't recognize", async () => {
+    const source = await readFile(path.join(moduleDir, "wasihttp/adapter_p2.go"), "utf8");
+    expect(ignoreLateHeaders("wasihttp/adapter_p2.go", source)).toContain("finalTrailers");
+    const changed = source.replace(
+      "\twasiTrailers := types.MakeFields()\n",
+      "\twasiTrailers := types.MakeFields() \n",
+    );
+    expect(changed).not.toBe(source);
+    expect(ignoreLateHeaders("wasihttp/adapter_p2.go", changed)).toBeUndefined();
+    expect(ignoreLateHeaders("wasihttp/server_p2.go", source)).toBeUndefined();
   });
 
   it("writes one patched copy and reuses it", async () => {

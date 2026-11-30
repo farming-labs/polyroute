@@ -77,6 +77,30 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     expect(await response.arrayBuffer()).toHaveProperty("byteLength", 0);
   });
 
+  // A middleware that sets a header after the handler has written, which
+  // net/http ignores.
+  it("ignores a header set after the response has started", async () => {
+    const response = await route.fetch(new Request("http://localhost/?late"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-early")).toBe("kept");
+    expect(response.headers.has("x-late")).toBe(false);
+    expect(await response.text()).toBe("early=kept");
+  });
+
+  // A declared trailer still goes to the host as a trailer, never as a
+  // header: jco refuses trailers, and wasmtime leaves them out.
+  it("sends a declared trailer as a trailer", async () => {
+    const settled = route.fetch(new Request("http://localhost/?trailer"));
+    if (runtime === "jco") {
+      await expect(settled).rejects.toThrow();
+    } else {
+      const response = await settled;
+      expect(response.headers.get("trailer")).toBe("x-checksum");
+      expect(response.headers.has("x-checksum")).toBe(false);
+      expect(await response.text()).toBe("ok");
+    }
+  });
+
   it("sends nothing for a handler that panics before writing", async () => {
     await expect(route.fetch(new Request("http://localhost/?panic"))).rejects.toThrow();
   });
