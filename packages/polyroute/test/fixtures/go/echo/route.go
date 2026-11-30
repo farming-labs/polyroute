@@ -16,6 +16,13 @@ func init() {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if r.URL.Query().Has("fields") {
+			// What net/http's server fills in: the URL holds only the request
+			// target, and ContentLength comes from Content-Length.
+			fmt.Fprintf(w, "url=%s scheme=%q urlhost=%q host=%s length=%d body=%s",
+				r.URL, r.URL.Scheme, r.URL.Host, r.Host, r.ContentLength, body)
+			return
+		}
 		if r.URL.Query().Has("silent") {
 			// Sets a header and returns without writing anything.
 			w.Header().Set("x-served-by", "go")

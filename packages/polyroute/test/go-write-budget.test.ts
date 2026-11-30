@@ -77,6 +77,29 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     expect(await response.arrayBuffer()).toHaveProperty("byteLength", 0);
   });
 
+  // net/http's server parses the URL from the request target alone, and takes
+  // ContentLength from Content-Length, or -1 when a body's length is unknown.
+  it.each([
+    ["GET", undefined, undefined, 0, ""],
+    ["POST", "abc", "3", 3, "abc"],
+    ["POST", "abc", undefined, -1, "abc"],
+    ["PUT", "", "0", 0, ""],
+    ["DELETE", undefined, undefined, 0, ""],
+  ])(
+    "fills in a %s request's URL and ContentLength as net/http does (%s, content-length %s)",
+    async (method, body, length, expected, echoed) => {
+      const init: RequestInit = { method };
+      if (body !== undefined) init.body = body;
+      if (length !== undefined) init.headers = { "content-length": length };
+      const response = await route.fetch(
+        new Request("http://example.test:8080/a%2Fb?fields&q=1", init),
+      );
+      expect(await response.text()).toBe(
+        `url=/a%2Fb?fields&q=1 scheme="" urlhost="" host=example.test:8080 length=${expected} body=${echoed}`,
+      );
+    },
+  );
+
   // net/http sends the status and headers with the first bytes of the body,
   // and sniffs a content type from them when the handler set none.
   it.each([
