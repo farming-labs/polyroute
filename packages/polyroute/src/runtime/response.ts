@@ -63,6 +63,12 @@ export function assertFinalStatus(route: string, status: number): void {
       `Route \`${route}\` responded with status ${status}. Informational (1xx) statuses can't be a final response.`,
     );
   }
+  if (status > 599) {
+    throw new PolyrouteError(
+      "ROUTE_INVALID_RESPONSE",
+      `Route \`${route}\` responded with status ${status}. A response's status must be from 200 to 599.`,
+    );
+  }
 }
 
 /** Checks an instance limit such as `requestsPerInstance`, which `Infinity` turns off. */
