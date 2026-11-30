@@ -32,7 +32,7 @@ def GET(request: Request) -> Response:
             "missing": request.headers.get("X-Missing", "none"),
             "q": request.query["q"],
         })
-    if case in ("short", "long", "length", "header-name", "header-value", "forbidden", "latin1", "binary", "empty"):
+    if case in ("short", "long", "length", "header-name", "header-value", "forbidden", "two-lengths", "latin1", "binary", "empty"):
         headers = {
             "short": [("content-length", "2")],
             "long": [("content-length", "10")],
@@ -40,6 +40,7 @@ def GET(request: Request) -> Response:
             "header-name": [("bad name", "value")],
             "header-value": [("x-probe", "bad\nvalue")],
             "forbidden": [("connection", "close")],
+            "two-lengths": [("content-length", "4"), ("content-length", "4")],
             "latin1": [("x-probe", "café")],
         }.get(case, [])
         return Response(b"" if case == "empty" else bytes([0, 255, 128, 1]), headers=headers)
