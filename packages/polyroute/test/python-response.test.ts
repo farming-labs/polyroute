@@ -73,6 +73,14 @@ describe.each([
     },
   );
 
+  it("refuses a status a Response can't have and serves the next request", async () => {
+    await expect(request("unassigned")).rejects.toMatchObject({
+      code: "ROUTE_INVALID_RESPONSE",
+      message: expect.stringContaining("status 700"),
+    });
+    expect(await (await request()).text()).toBe(expectedBody);
+  });
+
   it("keeps JSON encoding state separate across queued requests", async () => {
     const responses = await Promise.all(Array.from({ length: 12 }, () => request()));
     expect(await Promise.all(responses.map((response) => response.text()))).toEqual(
@@ -95,10 +103,23 @@ describe.each([
       method: "GET",
       url,
       path: "/a%20b",
-      query: { case: "request", q: "two", blank: "" },
+      query: { case: "request", q: "one", blank: "" },
       headers: { "x-probe": "one, two", "x-latin": "café" },
     });
     expect((await request("latin1")).headers.get("x-probe")).toBe("café");
+  });
+
+  it("looks up request headers in any case and keeps a query's first value", async () => {
+    const response = await route.fetch(
+      new Request("http://localhost/?case=lookup&q=one&q=two", { headers: { "x-probe": "yes" } }),
+    );
+    expect(await response.json()).toEqual({
+      get: "yes",
+      item: "yes",
+      in: true,
+      missing: "none",
+      q: "one",
+    });
   });
 
   it.each([0, 1, 4095, 4096, 4097, 65535, 65536, 65537, 1048576])(
@@ -201,12 +222,35 @@ describe.each([
     expect(denied.headers.get("allow")).toBe("GET, HEAD, POST");
   });
 
+  // A response to HEAD may declare the length of the body it doesn't send.
+  it.each([
+    ["short", "2"],
+    ["long", "10"],
+  ])("answers HEAD with the declared %s content-length", async (testCase, length) => {
+    const response = await route.fetch(
+      new Request(`http://localhost/?case=${testCase}`, { method: "HEAD" }),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-length")).toBe(length);
+    expect(await response.arrayBuffer()).toHaveProperty("byteLength", 0);
+  });
+
   const expectRefusedHeader = async (testCase: string, refusal: string) => {
     const error = await request(testCase).catch((error: unknown) => error);
     expect(error).toMatchObject({ code: "ROUTE_ERROR" });
     expect((error as Error).message).toContain(`can't send the header ${refusal}`);
     expect(await (await request()).text()).toBe(expectedBody);
   };
+
+  it("names an invalid content-length on HEAD and serves the next request", async () => {
+    const error = await route
+      .fetch(new Request("http://localhost/?case=length", { method: "HEAD" }))
+      .catch((error: unknown) => error);
+    expect(error).toMatchObject({
+      code: runtime === "jco" ? "ROUTE_INVALID_RESPONSE" : "ROUTE_ERROR",
+    });
+    expect(await (await request()).text()).toBe(expectedBody);
+  });
 
   it.each([
     ["header-name", "bad name: its name or value isn't valid"],

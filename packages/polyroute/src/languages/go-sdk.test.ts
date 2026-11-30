@@ -11,6 +11,7 @@ import {
   appendGoflag,
   batchResponseWrites,
   cancelResourceCleanups,
+  failRefusedResponses,
   fillRequestFields,
   goflagsSetModfile,
   holdHostBuffers,
@@ -340,6 +341,18 @@ describe("the pinned SDK", () => {
     const source = await readFile(path.join(moduleDir, "wasihttp/adapter_p2.go"), "utf8");
     expect(skipInformational("wasihttp/adapter_p2.go", source)).toBeUndefined();
     expect(skipInformational("wasihttp/server_p2.go", adapter)).toBeUndefined();
+  });
+
+  it("fails a response the host refuses instead of sending another", async () => {
+    const { files } = await rewriteGoSdk(moduleDir);
+    const adapter = files.get("wasihttp/adapter_p2.go")!;
+    expect(adapter).toContain('panic(fmt.Sprintf("invalid WriteHeader code %v", statusCode))');
+    expect(adapter).toContain("types.MakeErrorCodeInternalError(message)");
+    expect(adapter).toContain(`"can't send the header %s: %s"`);
+    expect(adapter).not.toContain('"failed to set header %s: %v", key, result.Err()');
+    expect(failRefusedResponses("wasihttp/server_p2.go", adapter)).toBeUndefined();
+    // Each edit matches once, so the rewrite doesn't apply twice.
+    expect(failRefusedResponses("wasihttp/adapter_p2.go", adapter)).toBeUndefined();
   });
 
   it("fills in a request's URL and ContentLength like net/http", async () => {

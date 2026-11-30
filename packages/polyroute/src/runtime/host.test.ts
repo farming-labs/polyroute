@@ -149,6 +149,18 @@ describe("OutgoingBody", () => {
     expect(readOutgoingResponse(empty).body).toMatchObject({ finished: true, trailers: undefined });
   });
 
+  it("takes any three-digit status, as wasmtime does", () => {
+    const response = new OutgoingResponse(new Fields());
+    for (const status of [100, 599, 600, 999]) {
+      response.setStatusCode(status);
+      expect(response.statusCode()).toBe(status);
+    }
+    for (const status of [99, 1000, 200.5]) {
+      expect(thrown(() => response.setStatusCode(status))).toBeUndefined();
+    }
+    expect(response.statusCode()).toBe(999);
+  });
+
   it("hands out the body and its stream only once", () => {
     const response = new OutgoingResponse(new Fields());
     const body = response.body();

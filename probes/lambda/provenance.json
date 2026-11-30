@@ -3,11 +3,15 @@
   "productionSources": [
     {
       "file": "packages/polyroute-wasmtime/src/lib.rs",
-      "sha256": "beca3e078a784508f19f9993e03a317dc2c8d31640cec3a34a262611a4d71888"
+      "sha256": "ae008b4d7c3452ca8acd251273d41e0326c6f1a13b5244f84328ff087f02146b"
     },
     {
       "file": "packages/polyroute-wasmtime/src/python_http.rs",
-      "sha256": "acdda39e611ab20e4aac9a96e7b4c279ab6e1c5c7b172ddb44768a93ec159344"
+      "sha256": "e12111f25c9d927871f170a58f7ad598af9c4361228f4eb1dd70053675305b2d"
+    },
+    {
+      "file": "packages/polyroute-wasmtime/src/unsent_body.rs",
+      "sha256": "f216ae0cbb0379900fe82a385ab26c404f504aac2235ac959495d94ead5574b0"
     },
     {
       "file": "packages/polyroute/src/runtime/outbound.ts",
@@ -22,6 +26,7 @@
     "ADR 0024 re-reviews compiling without address maps or symbols; the probe host loads with the same symbol setting, and extracted worker behavior is unchanged.",
     "ADR 0033 re-reviews replacing Python instances by bytes sent; the probe worker counts the same header values and bodies, and its manifests set the same 32 MiB limit for Python routes.",
     "ADR 0040 re-reviews refusing response trailers; the probe worker's collect refuses a body finished with trailers by name, as the addon's does.",
+    "ADR 0042 re-reviews response bodies HTTP doesn't send; the probe worker links the addon's unsent_body.rs source directly and marks HEAD requests as the addon does.",
     "ADR 0047 re-reviews naming refused Python response headers; the probe worker builds the addon's python_http.rs, so a refused header answers with the same internal-error."
   ]
 }
