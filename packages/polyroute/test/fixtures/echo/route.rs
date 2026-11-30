@@ -28,10 +28,11 @@ async fn main(mut request: Request<IncomingBody>, responder: Responder) -> Finis
     let body = request.body_mut().bytes().await.unwrap_or_default();
     let text = String::from_utf8_lossy(&body);
 
-    let status = if method == "POST" {
-        StatusCode::CREATED
-    } else {
-        StatusCode::OK
+    let status = match request.uri().query() {
+        Some("status=204") => StatusCode::NO_CONTENT,
+        Some("status=205") => StatusCode::RESET_CONTENT,
+        _ if method == "POST" => StatusCode::CREATED,
+        _ => StatusCode::OK,
     };
     let payload = format!("method={method}\npath={path}\ngreeting={greeting}\nbody={text}\n");
     let response = Response::builder()

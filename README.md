@@ -405,6 +405,8 @@ A response finished with trailers fails with `ROUTE_INVALID_RESPONSE`, and the m
 
 A response's `content-length` must match the bytes the route wrote, except in a response to `HEAD` or a `304`, which may declare the length of the body HTTP doesn't send, as Go's `http.ServeContent` and `http.FileServer` do. The body of either is left out. [ADR 0042](docs/decisions/0042-allow-lengths-of-unsent-bodies.md) has the details.
 
+A `204` or `205` sends no body either, so its `content-length` is left out with the body. HTTP/1.1 reads a `205`'s length as bytes still to come, and a client would wait for them. [ADR 0050](docs/decisions/0050-drop-lengths-of-no-content-responses.md) has the details.
+
 ## Errors
 
 Every error polyroute throws is a `PolyrouteError` with a stable `code`:

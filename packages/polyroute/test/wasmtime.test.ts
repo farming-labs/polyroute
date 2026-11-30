@@ -129,6 +129,18 @@ describe("Rust routes in wasmtime", () => {
     expect(response.body).toBeNull();
   });
 
+  // wstd declares the length of the body the route wrote. A client reads a
+  // 205's content-length as bytes still to come, so it goes with the body.
+  it.each([204, 205])("drops the length of the body a %i leaves out", async (status) => {
+    const response = await routes.echo.fetch(
+      new Request(`http://localhost/api/echo?status=${status}`),
+    );
+    expect(response.status).toBe(status);
+    expect(response.headers.get("x-served-by")).toBe("rust");
+    expect(response.headers.has("content-length")).toBe(false);
+    expect(response.body).toBeNull();
+  });
+
   it("serves a route that has its own Cargo.toml and several modules", async () => {
     const response = await routes.crate.fetch(new Request("http://localhost/"));
     expect(await response.text()).toBe("hello from a crate with its own Cargo.toml");
