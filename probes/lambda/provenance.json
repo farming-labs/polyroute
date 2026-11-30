@@ -3,7 +3,7 @@
   "productionSources": [
     {
       "file": "packages/polyroute-wasmtime/src/lib.rs",
-      "sha256": "8d86d51013826c583a41653170de5f09cc4c43feafa69fbdce0f94060f8064b8"
+      "sha256": "beca3e078a784508f19f9993e03a317dc2c8d31640cec3a34a262611a4d71888"
     },
     {
       "file": "packages/polyroute-wasmtime/src/python_http.rs",
@@ -20,6 +20,7 @@
     "Python resources reuse the production source directly.",
     "ADR 0019 re-reviews the compiler CPU baseline change; extracted worker behavior and runtime compatibility checks are unchanged.",
     "ADR 0024 re-reviews compiling without address maps or symbols; the probe host loads with the same symbol setting, and extracted worker behavior is unchanged.",
-    "ADR 0033 re-reviews replacing Python instances by bytes sent; the probe worker counts the same header values and bodies, and its manifests set the same 32 MiB limit for Python routes."
+    "ADR 0033 re-reviews replacing Python instances by bytes sent; the probe worker counts the same header values and bodies, and its manifests set the same 32 MiB limit for Python routes.",
+    "ADR 0040 re-reviews refusing response trailers; the probe worker's collect refuses a body finished with trailers by name, as the addon's does."
   ]
 }

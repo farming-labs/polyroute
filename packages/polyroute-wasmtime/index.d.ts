@@ -19,7 +19,9 @@ export type HandleOutcome =
   | "trap"
   | "no-response"
   | "error-code"
-  | "unfinished-body";
+  | "unfinished-body"
+  /** The body was finished with trailers; `message` has their names, comma-separated. */
+  | "trailers";
 
 export interface HandleResult {
   outcome: HandleOutcome;

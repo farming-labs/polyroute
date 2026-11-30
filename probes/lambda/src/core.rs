@@ -345,7 +345,7 @@ impl Worker {
             None => Err(("no-response", None)),
             Some(Err(code)) => Err(("error-code", Some(format!("{code:?}")))),
             Some(Ok(response)) => {
-                collect(response).map_err(|message| ("unfinished-body", Some(message)))
+                collect(response).map_err(|(outcome, message)| (outcome, Some(message)))
             }
         };
         let sent = &slot.store.data().hooks.sent;
@@ -411,22 +411,34 @@ struct Collected {
 
 /// Reads a response the guest has already finished writing. Its body was fully
 /// buffered during the call, so every poll is ready unless the guest left the
-/// body unfinished.
-fn collect(response: http::Response<HyperOutgoingBody>) -> Result<Collected, String> {
+/// body unfinished. A `Response` can't carry trailers, so a body finished with
+/// any is refused, with their names, comma-separated, as the message.
+fn collect(
+    response: http::Response<HyperOutgoingBody>,
+) -> Result<Collected, (&'static str, String)> {
     let (parts, mut body) = response.into_parts();
     let mut context = Context::from_waker(Waker::noop());
     let mut bytes = Vec::new();
     loop {
         match Pin::new(&mut body).poll_frame(&mut context) {
             Poll::Ready(None) => break,
-            Poll::Ready(Some(Ok(frame))) => {
-                if let Ok(data) = frame.into_data() {
-                    bytes.extend_from_slice(&data);
+            Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
+                Ok(data) => bytes.extend_from_slice(&data),
+                Err(frame) => {
+                    if let Ok(trailers) = frame.into_trailers()
+                        && !trailers.is_empty()
+                    {
+                        let names: Vec<&str> = trailers.keys().map(|name| name.as_str()).collect();
+                        return Err(("trailers", names.join(",")));
+                    }
                 }
-            }
-            Poll::Ready(Some(Err(error))) => return Err(error.to_string()),
+            },
+            Poll::Ready(Some(Err(error))) => return Err(("unfinished-body", error.to_string())),
             Poll::Pending => {
-                return Err("the route started a response body but never finished it".to_string());
+                return Err((
+                    "unfinished-body",
+                    "the route started a response body but never finished it".to_string(),
+                ));
             }
         }
     }

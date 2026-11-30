@@ -12,6 +12,7 @@ import {
   errorCodeError,
   noResponseError,
   trappedError,
+  trailersError,
   unfinishedBodyError,
 } from "./response.js";
 
@@ -25,7 +26,8 @@ interface HandleResult {
     | "trap"
     | "no-response"
     | "error-code"
-    | "unfinished-body";
+    | "unfinished-body"
+    | "trailers";
   status: number;
   headers: string[];
   body: Uint8Array<ArrayBuffer>;
@@ -175,6 +177,8 @@ export function createWasmtimeHandler(options: WasmtimeHandlerOptions): WasiHttp
         throw errorCodeError(route, result.message ?? "");
       case "unfinished-body":
         throw unfinishedBodyError(route);
+      case "trailers":
+        throw trailersError(route, (result.message ?? "").split(","));
       case "invalid-request":
         throw new TypeError(
           `polyroute couldn't pass ${request.method} ${request.url} to route \`${route}\`: ${result.message ?? ""}`,

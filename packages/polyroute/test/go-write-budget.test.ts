@@ -149,18 +149,19 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     expect(await response.text()).toBe("early=kept");
   });
 
-  // A declared trailer still goes to the host as a trailer, never as a
-  // header: jco refuses trailers, and wasmtime leaves them out.
-  it("sends a declared trailer as a trailer", async () => {
-    const settled = route.fetch(new Request("http://localhost/?trailer"));
-    if (runtime === "jco") {
-      await expect(settled).rejects.toThrow();
-    } else {
-      const response = await settled;
-      expect(response.headers.get("trailer")).toBe("x-checksum");
-      expect(response.headers.has("x-checksum")).toBe(false);
-      expect(await response.text()).toBe("ok");
-    }
+  // A declared trailer goes to the host as a trailer, never as a header, and
+  // a response can't carry one, so both runtimes refuse it by name.
+  it("refuses a declared trailer by name", async () => {
+    await expect(route.fetch(new Request("http://localhost/?trailer"))).rejects.toMatchObject({
+      code: "ROUTE_INVALID_RESPONSE",
+      message: expect.stringContaining("sent the trailer `x-checksum`"),
+    });
+  });
+
+  it("keeps serving after a refused trailer", async () => {
+    const response = await route.fetch(new Request("http://localhost/after-trailer"));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("path=/after-trailer\n");
   });
 
   it("sends nothing for a handler that panics before writing", async () => {

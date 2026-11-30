@@ -24,6 +24,7 @@ import {
   errorCodeError,
   noResponseError,
   trappedError,
+  trailersError,
   unfinishedBodyError,
 } from "./response.js";
 
@@ -390,6 +391,7 @@ export function createWasiHttpHandler(options: WasiHttpHandlerOptions): WasiHttp
 function toWebResponse(route: string, method: string, response: OutgoingResponse): Response {
   const { status, headers, body } = readOutgoingResponse(response);
   assertFinalStatus(route, status);
+  if (body?.trailers !== undefined) throw trailersError(route, body.trailers);
   if (body !== undefined && !body.finished) throw unfinishedBodyError(route);
 
   const bytes = body?.bytes ?? new Uint8Array(0);

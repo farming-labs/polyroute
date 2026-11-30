@@ -57,6 +57,8 @@ export async function runCases({ fixture, check }) {
             ]),
           );
         }
+        // A response can't carry trailers, so a declared one is refused.
+        assert.equal((await h.request("/?trailer")).status, 500);
         assert.equal((await h.request("/after-write")).status, 200);
       }),
     );

@@ -48,6 +48,14 @@ export function unfinishedBodyError(route: string): PolyrouteError {
   );
 }
 
+export function trailersError(route: string, names: readonly string[]): PolyrouteError {
+  const list = names.map((name) => `\`${name}\``).join(", ");
+  return new PolyrouteError(
+    "ROUTE_INVALID_RESPONSE",
+    `Route \`${route}\` sent the trailer${names.length === 1 ? "" : "s"} ${list}, but polyroute can't send response trailers. Send ${names.length === 1 ? "it" : "them"} as a header instead.`,
+  );
+}
+
 export function assertFinalStatus(route: string, status: number): void {
   if (status < 200) {
     throw new PolyrouteError(

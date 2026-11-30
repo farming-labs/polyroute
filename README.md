@@ -397,6 +397,8 @@ embedded runtime doesn't provide. ...
 
 Hop-by-hop headers (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `host`, and similar) are hidden from routes, and routes can't set them.
 
+A response finished with trailers fails with `ROUTE_INVALID_RESPONSE`, and the message names them. A `Response` can't carry trailers, so send them as headers instead. [ADR 0040](docs/decisions/0040-refuse-response-trailers-by-name.md) has the details.
+
 ## Errors
 
 Every error polyroute throws is a `PolyrouteError` with a stable `code`:
