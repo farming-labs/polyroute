@@ -40,6 +40,7 @@ def GET(request: Request) -> Response:
         "float": 200.0,
         "negative": -1,
         "huge": 65536,
+        "unassigned": 700,
         "string": "200",
         "subclass": Status(200),
     }.get(case, 200)

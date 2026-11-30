@@ -139,6 +139,20 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     expect(await response.text()).toBe("ok");
   });
 
+  // A `Response` can't have a status above 599, which both runtimes refuse
+  // the same way. The SDK used to send 200 on jco.
+  it.each(["600", "999"])("refuses a %s status and serves the next request", async (code) => {
+    await expect(
+      route.fetch(new Request(`http://localhost/?status=${code}`)),
+    ).rejects.toMatchObject({
+      code: "ROUTE_INVALID_RESPONSE",
+      message: expect.stringContaining(`status ${code}`),
+    });
+    expect(await (await route.fetch(new Request("http://localhost/?status=202"))).text()).toBe(
+      "ok",
+    );
+  });
+
   // A middleware that sets a header after the handler has written, which
   // net/http ignores.
   it("ignores a header set after the response has started", async () => {

@@ -73,6 +73,14 @@ describe.each([
     },
   );
 
+  it("refuses a status a Response can't have and serves the next request", async () => {
+    await expect(request("unassigned")).rejects.toMatchObject({
+      code: "ROUTE_INVALID_RESPONSE",
+      message: expect.stringContaining("status 700"),
+    });
+    expect(await (await request()).text()).toBe(expectedBody);
+  });
+
   it("keeps JSON encoding state separate across queued requests", async () => {
     const responses = await Promise.all(Array.from({ length: 12 }, () => request()));
     expect(await Promise.all(responses.map((response) => response.text()))).toEqual(

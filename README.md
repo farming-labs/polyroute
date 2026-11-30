@@ -395,6 +395,8 @@ The build checks every other interface a route imports. If one isn't available, 
 embedded runtime doesn't provide. ...
 ```
 
+A response whose status is outside 200 to 599 fails with `ROUTE_INVALID_RESPONSE` on both runtimes, since a `Response` can't have it. [ADR 0043](docs/decisions/0043-refuse-statuses-a-response-cant-have.md) has the details.
+
 Hop-by-hop headers (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `host`, and similar) are hidden from routes, and routes can't set them.
 
 A response finished with trailers fails with `ROUTE_INVALID_RESPONSE`, and the message names them. A `Response` can't carry trailers, so send them as headers instead. [ADR 0040](docs/decisions/0040-refuse-response-trailers-by-name.md) has the details.

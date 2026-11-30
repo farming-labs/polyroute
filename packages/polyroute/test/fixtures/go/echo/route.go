@@ -28,6 +28,12 @@ func init() {
 			w.Header().Set("x-served-by", "go")
 			return
 		}
+		if code, err := strconv.Atoi(r.URL.Query().Get("status")); err == nil {
+			// net/http sends any status from 100 to 999.
+			w.WriteHeader(code)
+			w.Write([]byte("ok"))
+			return
+		}
 		if code, err := strconv.Atoi(r.URL.Query().Get("informational")); err == nil {
 			// net/http sends a 1xx status other than 101 as an informational
 			// response and keeps going, with the header map as it is.
