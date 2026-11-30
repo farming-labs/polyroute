@@ -567,6 +567,114 @@ func (row *responseOutparamWriter) finalTrailers() http.Header {
   ],
 };
 
+// The SDK sends the status and headers at the first `Write` or `WriteHeader`,
+// before any of the body, so a handler that set no content type sent none.
+// `net/http` sends them with the first bytes of the body, and sniffs a content
+// type from those bytes. Neither runtime sends a response before its handler
+// returns, so the writer can wait for them too: `WriteHeader` fixes the status
+// and a copy of the headers, and `start` sends them, with a sniffed content
+// type, before the first bytes or when the handler returns. These edits change
+// code the `IGNORE_LATE_HEADERS` and `RESPOND_ON_RETURN` edits add, so they're
+// applied after those. See ADR 0037.
+const SNIFF_CONTENT_TYPE: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
+  "wasihttp/adapter_p2.go": [
+    [
+      "\ttrailers []string\n}\n",
+      "\ttrailers []string\n\n\t// polyroute: whether the status is fixed, and the headers as they were then.\n\twroteHeader bool\n\tsentHeader  http.Header\n}\n",
+    ],
+    [
+      `	// NOTE(lxf): If this is the first write, make sure we set the headers/statuscode
+	row.headerOnce.Do(row.reconcile)
+	if row.headerErr != nil {
+`,
+      `	// polyroute: the first write fixes the status and headers, which go out
+	// with the first bytes of the body.
+	if !row.wroteHeader {
+		row.WriteHeader(http.StatusOK)
+	}
+	if row.headerErr != nil {
+`,
+    ],
+    [
+      "func (row *responseOutparamWriter) send(p []byte) (int, error) {\n",
+      "func (row *responseOutparamWriter) send(p []byte) (int, error) {\n\tif err := row.start(p); err != nil {\n\t\treturn 0, err\n\t}\n",
+    ],
+    [
+      `	row.headerOnce.Do(func() {
+		row.statuscode = statusCode
+		row.reconcile()
+	})
+}
+`,
+      `	// polyroute: like net/http, the first call fixes the status and the
+	// headers. If there's no content type to sniff, they're sent now, as
+	// before. Otherwise start sends a copy with the first bytes of the body.
+	if row.wroteHeader {
+		return
+	}
+	row.wroteHeader = true
+	row.statuscode = statusCode
+	if !row.mightSniff() {
+		row.sentHeader = row.httpHeaders
+		row.headerOnce.Do(row.reconcile)
+		return
+	}
+	row.sentHeader = row.httpHeaders.Clone()
+}
+
+// polyroute: whether net/http would sniff a content type for this response,
+// given a body.
+func (row *responseOutparamWriter) mightSniff() bool {
+	_, haveType := row.httpHeaders["Content-Type"]
+	return !haveType && bodyAllowedForStatus(row.statuscode) &&
+		row.httpHeaders.Get("Content-Encoding") == "" && row.httpHeaders.Get("Transfer-Encoding") == ""
+}
+
+// polyroute: sends the status and headers, once. p is the start of the body.
+// Like net/http, a handler that set no content type gets one sniffed from it.
+func (row *responseOutparamWriter) start(p []byte) error {
+	if !row.wroteHeader {
+		row.WriteHeader(http.StatusOK)
+	}
+	row.headerOnce.Do(func() {
+		// WriteHeader already sent the headers unless they might need this.
+		if len(p) > 0 {
+			row.sentHeader.Set("Content-Type", http.DetectContentType(p))
+		}
+		row.reconcile()
+	})
+	return row.headerErr
+}
+
+// polyroute: net/http's bodyAllowedForStatus.
+func bodyAllowedForStatus(status int) bool {
+	switch {
+	case status >= 100 && status <= 199:
+		return false
+	case status == http.StatusNoContent, status == http.StatusNotModified:
+		return false
+	}
+	return true
+}
+`,
+    ],
+    [
+      "\tfor key, vals := range row.httpHeaders {\n\t\t// polyroute: a key with net/http's TrailerPrefix is a trailer.\n",
+      "\tfor key, vals := range row.sentHeader {\n\t\t// polyroute: a key with net/http's TrailerPrefix is a trailer.\n",
+    ],
+    [
+      '\tfor _, value := range row.httpHeaders["Trailer"] {\n',
+      '\tfor _, value := range row.sentHeader["Trailer"] {\n',
+    ],
+  ],
+  "wasihttp/server_p2.go": [
+    [
+      "\t// polyroute: sends the status and headers if the handler wrote nothing.\n\thttpRes.headerOnce.Do(httpRes.reconcile)\n",
+      "\t// polyroute: sends the status and headers if the writer hasn't yet, with\n\t// the bytes it holds.\n\thttpRes.start(httpRes.pending)\n",
+    ],
+  ],
+};
+
 /**
  * Makes one of the SDK's `net/http` adapter files open a request body only when
  * the handler reads it. Returns `undefined` for a file the rewrite doesn't
@@ -603,6 +711,16 @@ export function ignoreLateHeaders(name: string, source: string): string | undefi
   return applyEdits(IGNORE_LATE_HEADERS[name], source);
 }
 
+/**
+ * Makes the SDK's `net/http` response writer send the status and headers with
+ * the first bytes of the body, and sniff a content type from them. Returns
+ * `undefined` for a file the rewrite doesn't cover, or one where any of its
+ * edits doesn't match exactly once.
+ */
+export function sniffContentType(name: string, source: string): string | undefined {
+  return applyEdits(SNIFF_CONTENT_TYPE[name], source);
+}
+
 function applyEdits(
   edits: readonly (readonly [string, string])[] | undefined,
   source: string,
@@ -626,7 +744,7 @@ function applyEdits(
 export const GO_SDK_BINDINGS_DIGEST =
   "7d4bdcd764d9e4b9aebafcbdf1276f27d927b9ac8daf57d2f1b82867aa802a66";
 export const GO_SDK_PATCHED_DIGEST =
-  "bd89b63a3dfb9768e9245c41fa44b585ccffc4036e0d3a91817c6047f4c73dd5";
+  "e1f19697a0b00ff8254c8a72d5af75b1e304a6b444fbe0d02a5197ea700597e7";
 
 /** The same pair for `wit/runtime/runtime.go` in `GO_SDK_RUNTIME_MODULE`. */
 export const GO_SDK_RUNTIME_DIGEST =
@@ -671,7 +789,8 @@ export async function rewriteGoSdk(
     const batches = Object.hasOwn(BATCH_RESPONSE_WRITES, name);
     const responds = Object.hasOwn(RESPOND_ON_RETURN, name);
     const lates = Object.hasOwn(IGNORE_LATE_HEADERS, name);
-    if (!cleans && !pins && !reads && !batches && !responds && !lates) continue;
+    const sniffs = Object.hasOwn(SNIFF_CONTENT_TYPE, name);
+    if (!cleans && !pins && !reads && !batches && !responds && !lates && !sniffs) continue;
     original.set(name, source);
     let rewritten = source;
     if (reads) {
@@ -710,6 +829,16 @@ export async function rewriteGoSdk(
         return {
           files: patched,
           reason: `\`${name}\` sends headers and trailers in a way the rewrite doesn't match`,
+        };
+      }
+      rewritten = rewrite;
+    }
+    if (sniffs) {
+      const rewrite = sniffContentType(name, rewritten);
+      if (rewrite === undefined) {
+        return {
+          files: patched,
+          reason: `\`${name}\` sends the status and headers in a way the rewrite doesn't match`,
         };
       }
       rewritten = rewrite;
