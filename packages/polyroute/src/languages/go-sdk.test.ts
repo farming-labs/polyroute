@@ -361,6 +361,8 @@ describe("the pinned SDK", () => {
     expect(adapter).not.toContain("req.URL.Host = authority");
     expect(adapter).toContain('\treq.URL.Scheme = ""\n\treq.URL.Host = ""\n');
     expect(adapter).toContain('strconv.ParseInt(req.Header.Get("Content-Length"), 10, 64)');
+    expect(adapter).toContain("\tcase types.Method_Other:\n");
+    expect(adapter).not.toContain("unknown http method");
     const source = await readFile(path.join(moduleDir, "wasihttp/adapter_p2.go"), "utf8");
     // The import edit needs the `strings` import an earlier rewrite adds.
     expect(fillRequestFields("wasihttp/adapter_p2.go", source)).toBeUndefined();

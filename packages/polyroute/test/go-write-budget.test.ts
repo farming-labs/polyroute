@@ -100,6 +100,16 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     },
   );
 
+  // net/http's server hands the handler any method token as it's spelled.
+  it.each(["PURGE", "PROPFIND", "patch"])(
+    "serves a %s request, as net/http does",
+    async (method) => {
+      const response = await route.fetch(new Request("http://localhost/other?x=1", { method }));
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(`method=${method}\npath=/other?x=1\n`);
+    },
+  );
+
   // http.ServeContent answers HEAD with the length of the body it doesn't
   // send, which both runtimes used to refuse.
   it.each([
