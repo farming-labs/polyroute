@@ -95,10 +95,23 @@ describe.each([
       method: "GET",
       url,
       path: "/a%20b",
-      query: { case: "request", q: "two", blank: "" },
+      query: { case: "request", q: "one", blank: "" },
       headers: { "x-probe": "one, two", "x-latin": "café" },
     });
     expect((await request("latin1")).headers.get("x-probe")).toBe("café");
+  });
+
+  it("looks up request headers in any case and keeps a query's first value", async () => {
+    const response = await route.fetch(
+      new Request("http://localhost/?case=lookup&q=one&q=two", { headers: { "x-probe": "yes" } }),
+    );
+    expect(await response.json()).toEqual({
+      get: "yes",
+      item: "yes",
+      in: true,
+      missing: "none",
+      q: "one",
+    });
   });
 
   it.each([0, 1, 4095, 4096, 4097, 65535, 65536, 65537, 1048576])(

@@ -24,6 +24,14 @@ def GET(request: Request) -> Response:
             "query": request.query,
             "headers": request.headers,
         })
+    if case == "lookup":
+        return Response.json({
+            "get": request.headers.get("X-Probe"),
+            "item": request.headers["X-PROBE"],
+            "in": "X-Probe" in request.headers,
+            "missing": request.headers.get("X-Missing", "none"),
+            "q": request.query["q"],
+        })
     if case in ("short", "long", "length", "header-name", "header-value", "forbidden", "latin1", "binary", "empty"):
         headers = {
             "short": [("content-length", "2")],
