@@ -100,6 +100,21 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     },
   );
 
+  // http.ServeContent answers HEAD with the length of the body it doesn't
+  // send, which both runtimes used to refuse.
+  it.each([
+    ["GET", {}, 200, "11", "hello world"],
+    ["HEAD", {}, 200, "11", ""],
+    ["GET", { range: "bytes=0-4" }, 206, "5", "hello"],
+    ["HEAD", { range: "bytes=0-4" }, 206, "5", ""],
+    ["GET", { "if-modified-since": "Wed, 01 Jan 2031 00:00:00 GMT" }, 304, null, ""],
+  ])("serves %s %o with http.ServeContent", async (method, headers, status, length, body) => {
+    const response = await route.fetch(new Request("http://localhost/?serve", { method, headers }));
+    expect(response.status).toBe(status);
+    expect(response.headers.get("content-length")).toBe(length);
+    expect(await response.text()).toBe(body);
+  });
+
   // net/http sends the status and headers with the first bytes of the body,
   // and sniffs a content type from them when the handler set none.
   it.each([
@@ -147,6 +162,31 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     ).rejects.toMatchObject({
       code: "ROUTE_INVALID_RESPONSE",
       message: expect.stringContaining(`status ${code}`),
+    });
+    expect(await (await route.fetch(new Request("http://localhost/?status=202"))).text()).toBe(
+      "ok",
+    );
+  });
+
+  // net/http panics for a status outside 100 to 999. The SDK sent 200.
+  it.each(["99", "1000"])("fails a handler that writes a %s status", async (code) => {
+    await expect(
+      route.fetch(new Request(`http://localhost/?status=${code}`)),
+    ).rejects.toMatchObject({
+      code: "ROUTE_TRAPPED",
+      message: expect.stringContaining(`invalid WriteHeader code ${code}`),
+    });
+    expect(await (await route.fetch(new Request("http://localhost/?status=202"))).text()).toBe(
+      "ok",
+    );
+  });
+
+  // The SDK sent no response when the host refused a header, so the request
+  // failed as if the handler hadn't responded.
+  it("fails a handler that sets a header the host refuses, and names it", async () => {
+    await expect(route.fetch(new Request("http://localhost/?refused"))).rejects.toMatchObject({
+      code: "ROUTE_ERROR",
+      message: expect.stringContaining("can't send the header Connection: routes can't set it"),
     });
     expect(await (await route.fetch(new Request("http://localhost/?status=202"))).text()).toBe(
       "ok",
