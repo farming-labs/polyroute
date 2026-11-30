@@ -690,6 +690,43 @@ const SKIP_INFORMATIONAL: Readonly<Record<string, readonly (readonly [string, st
   ],
 };
 
+// The SDK builds a request's URL from its authority and path, so `r.URL`
+// has a scheme and host, and leaves `ContentLength` at 0 even when the
+// request says how long its body is. `net/http`'s server parses the URL from
+// the request target alone, and takes `ContentLength` from `Content-Length`,
+// or -1 when a request that can have a body doesn't say. The import edit
+// expects the `strings` import `IGNORE_LATE_HEADERS` adds. See ADR 0039.
+const REQUEST_FIELDS: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
+  "wasihttp/adapter_p2.go": [
+    ['\t"net/http"\n\t"strings"\n', '\t"net/http"\n\t"strconv"\n\t"strings"\n'],
+    [
+      "\treq.Host = authority\n\treq.URL.Host = authority\n\treq.RequestURI = pathWithQuery\n",
+      `	req.Host = authority
+	req.RequestURI = pathWithQuery
+	// polyroute: like net/http's server, the URL holds only the request
+	// target, and ContentLength comes from Content-Length. A request that can
+	// have a body but doesn't say how long it is gets -1, unknown.
+	req.URL.Scheme = ""
+	req.URL.Host = ""
+	if length, err := strconv.ParseInt(req.Header.Get("Content-Length"), 10, 64); err == nil && length >= 0 {
+		req.ContentLength = length
+	} else {
+		switch method {
+		case http.MethodGet,
+			http.MethodHead,
+			http.MethodDelete,
+			http.MethodConnect,
+			http.MethodOptions,
+			http.MethodTrace:
+		default:
+			req.ContentLength = -1
+		}
+	}
+`,
+    ],
+  ],
+};
+
 /**
  * Makes one of the SDK's `net/http` adapter files open a request body only when
  * the handler reads it. Returns `undefined` for a file the rewrite doesn't
@@ -745,6 +782,15 @@ export function skipInformational(name: string, source: string): string | undefi
   return applyEdits(SKIP_INFORMATIONAL[name], source);
 }
 
+/**
+ * Makes the SDK fill in a request's URL and `ContentLength` the way
+ * `net/http`'s server does. Returns `undefined` for a file the rewrite doesn't
+ * cover, or one where any of its edits doesn't match exactly once.
+ */
+export function fillRequestFields(name: string, source: string): string | undefined {
+  return applyEdits(REQUEST_FIELDS[name], source);
+}
+
 function applyEdits(
   edits: readonly (readonly [string, string])[] | undefined,
   source: string,
@@ -768,7 +814,7 @@ function applyEdits(
 export const GO_SDK_BINDINGS_DIGEST =
   "7d4bdcd764d9e4b9aebafcbdf1276f27d927b9ac8daf57d2f1b82867aa802a66";
 export const GO_SDK_PATCHED_DIGEST =
-  "d61393fc3eb4269372366a9865b4b739bc42a566e478aeec37dfcfeb9293ff24";
+  "000a54a2109c661445d3b3bf5f7d779a46746c0b663bff9c7835f9193b14d4e1";
 
 /** The same pair for `wit/runtime/runtime.go` in `GO_SDK_RUNTIME_MODULE`. */
 export const GO_SDK_RUNTIME_DIGEST =
@@ -815,9 +861,9 @@ export async function rewriteGoSdk(
     const lates = Object.hasOwn(IGNORE_LATE_HEADERS, name);
     const sniffs = Object.hasOwn(SNIFF_CONTENT_TYPE, name);
     const informs = Object.hasOwn(SKIP_INFORMATIONAL, name);
-    if (!cleans && !pins && !reads && !batches && !responds && !lates && !sniffs && !informs) {
-      continue;
-    }
+    const fills = Object.hasOwn(REQUEST_FIELDS, name);
+    const edits = reads || batches || responds || lates || sniffs || informs || fills;
+    if (!cleans && !pins && !edits) continue;
     original.set(name, source);
     let rewritten = source;
     if (reads) {
@@ -876,6 +922,16 @@ export async function rewriteGoSdk(
         return {
           files: patched,
           reason: `\`${name}\` sets the status in a way the rewrite doesn't match`,
+        };
+      }
+      rewritten = rewrite;
+    }
+    if (fills) {
+      const rewrite = fillRequestFields(name, rewritten);
+      if (rewrite === undefined) {
+        return {
+          files: patched,
+          reason: `\`${name}\` builds requests in a way the rewrite doesn't match`,
         };
       }
       rewritten = rewrite;

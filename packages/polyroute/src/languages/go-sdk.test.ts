@@ -11,6 +11,7 @@ import {
   appendGoflag,
   batchResponseWrites,
   cancelResourceCleanups,
+  fillRequestFields,
   goflagsSetModfile,
   holdHostBuffers,
   holdReallocations,
@@ -285,7 +286,7 @@ describe("the pinned SDK", () => {
       "\tif trailers := row.finalTrailers(); len(trailers) > 0 {\n\t\twasiTrailers := types.MakeFields()\n",
     );
     expect(adapter).toContain("if strings.HasPrefix(key, http.TrailerPrefix) {");
-    expect(adapter).toContain('\t"net/http"\n\t"strings"\n\t"sync"\n');
+    expect(adapter).toContain('\t"strings"\n\t"sync"\n');
   });
 
   it("doesn't rewrite headers and trailers it doesn't recognize", async () => {
@@ -339,6 +340,18 @@ describe("the pinned SDK", () => {
     const source = await readFile(path.join(moduleDir, "wasihttp/adapter_p2.go"), "utf8");
     expect(skipInformational("wasihttp/adapter_p2.go", source)).toBeUndefined();
     expect(skipInformational("wasihttp/server_p2.go", adapter)).toBeUndefined();
+  });
+
+  it("fills in a request's URL and ContentLength like net/http", async () => {
+    const { files } = await rewriteGoSdk(moduleDir);
+    const adapter = files.get("wasihttp/adapter_p2.go")!;
+    expect(adapter).not.toContain("req.URL.Host = authority");
+    expect(adapter).toContain('\treq.URL.Scheme = ""\n\treq.URL.Host = ""\n');
+    expect(adapter).toContain('strconv.ParseInt(req.Header.Get("Content-Length"), 10, 64)');
+    const source = await readFile(path.join(moduleDir, "wasihttp/adapter_p2.go"), "utf8");
+    // The import edit needs the `strings` import an earlier rewrite adds.
+    expect(fillRequestFields("wasihttp/adapter_p2.go", source)).toBeUndefined();
+    expect(fillRequestFields("wasihttp/server_p2.go", adapter)).toBeUndefined();
   });
 
   it("writes one patched copy and reuses it", async () => {
