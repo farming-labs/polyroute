@@ -36,5 +36,5 @@ Not creating the empty fields resource is measurable. For the example's slug rou
 
 ## Consequences
 
-- A declared trailer still doesn't reach a client. jco refuses it, so the request fails, and wasmtime leaves it out. The runtimes already differed on trailers before this change.
+- A declared trailer still doesn't reach a client. jco refuses it, so the request fails, and wasmtime leaves it out. The runtimes already differed on trailers before this change. Since [0040](0040-refuse-response-trailers-by-name.md), both refuse it and name it.
 - A route built against the stock modules keeps the old behavior.

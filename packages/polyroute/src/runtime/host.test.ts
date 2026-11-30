@@ -126,6 +126,29 @@ describe("OutgoingBody", () => {
     expect(readOutgoingResponse(response).body?.bytes).toBe(written);
   });
 
+  it("refuses trailers and keeps their names, but finishes with empty ones", () => {
+    const refused = new OutgoingResponse(new Fields());
+    const body = refused.body();
+    body.write().blockingWriteAndFlush(bytes("ok"));
+    const trailers = new Fields();
+    trailers.append("x-checksum", bytes("a"));
+    trailers.append("x-checksum", bytes("b"));
+    trailers.append("x-took", bytes("1"));
+    expect(thrown(() => OutgoingBody.finish(body, trailers))).toEqual({
+      tag: "internal-error",
+      val: "polyroute can't send trailers.",
+    });
+    expect(readOutgoingResponse(refused).body).toMatchObject({
+      finished: false,
+      trailers: ["x-checksum", "x-took"],
+    });
+
+    const empty = new OutgoingResponse(new Fields());
+    const emptyBody = empty.body();
+    OutgoingBody.finish(emptyBody, new Fields());
+    expect(readOutgoingResponse(empty).body).toMatchObject({ finished: true, trailers: undefined });
+  });
+
   it("hands out the body and its stream only once", () => {
     const response = new OutgoingResponse(new Fields());
     const body = response.body();

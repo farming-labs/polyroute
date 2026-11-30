@@ -392,6 +392,8 @@ class BodySink implements StreamSink {
   size = 0;
   finished = false;
   dropped = false;
+  /** The trailers the guest tried to finish the body with, which `finish` refuses. */
+  trailers: string[] | undefined;
   /**
    * Called once the guest finishes the body (`true`) or drops it unfinished
    * (`false`). Outbound requests wait for it before they're sent.
@@ -632,11 +634,15 @@ export class OutgoingBody {
     return new OutputStream(this.#sink);
   }
 
+  // A `Response` can't carry trailers, so the body is refused and the names
+  // kept for the error. An empty set of trailers has nothing to lose.
   static finish(body: OutgoingBody, trailers: Fields | undefined): void {
-    if (trailers !== undefined) {
+    const entries = trailers?.entries() ?? [];
+    if (entries.length > 0) {
+      body.#sink.trailers = [...new Set(entries.map(([name]) => name))];
       throw {
         tag: "internal-error",
-        val: "polyroute doesn't support trailers yet.",
+        val: "polyroute can't send trailers.",
       } satisfies ErrorCode;
     }
     body.#sink.finished = true;
@@ -717,7 +723,14 @@ export interface OutgoingResponseSnapshot {
   status: number;
   headers: Array<[string, Uint8Array]>;
   /** `undefined` when the route never asked for a body. */
-  body: { bytes: Uint8Array<ArrayBuffer>; finished: boolean } | undefined;
+  body:
+    | {
+        bytes: Uint8Array<ArrayBuffer>;
+        finished: boolean;
+        /** The trailers the route tried to send, which were refused. */
+        trailers: string[] | undefined;
+      }
+    | undefined;
 }
 
 /**
@@ -742,7 +755,7 @@ export function readOutgoingResponse(response: OutgoingResponse): OutgoingRespon
   return {
     status,
     headers: headers.entries(),
-    body: { bytes: sink.bytes(), finished: sink.finished },
+    body: { bytes: sink.bytes(), finished: sink.finished, trailers: sink.trailers },
   };
 }
 
