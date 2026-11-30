@@ -109,8 +109,29 @@ fn send_response(
 ) -> wasmtime::Result<()> {
     let head = host.head;
     let mut http = host.http();
-    let fields = types::HostFields::from_list(&mut http, response.headers)
-        .map_err(|error| format_err!("invalid response headers: {error}"))?;
+    let fields = types::HostFields::new(&mut http)?;
+    for (name, value) in response.headers {
+        // The entries go in one at a time, as `from_list` would add them, so a
+        // refused one can be named. `append` takes the name, hence the copy.
+        let added = types::HostFields::append(
+            &mut http,
+            Resource::new_borrow(fields.rep()),
+            name.clone(),
+            value,
+        );
+        if let Err(error) = added {
+            let reason = match error.downcast()? {
+                types::HeaderError::Forbidden => "routes can't set it",
+                types::HeaderError::InvalidSyntax => "its name or value isn't valid",
+                types::HeaderError::Immutable => "it can't be set now",
+            };
+            types::HostFields::drop(&mut http, fields)?;
+            let message = format!("can't send the header {name}: {reason}");
+            let refused = Err(types::ErrorCode::InternalError(Some(message)));
+            types::HostResponseOutparam::set(&mut http, outparam, refused)?;
+            return Ok(());
+        }
+    }
     let outgoing = types::HostOutgoingResponse::new(&mut http, fields)?;
     types::HostOutgoingResponse::set_status_code(
         &mut http,

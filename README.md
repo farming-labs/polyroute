@@ -399,6 +399,8 @@ A response whose status is outside 200 to 599 fails with `ROUTE_INVALID_RESPONSE
 
 Hop-by-hop headers (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `host`, and similar) are hidden from routes, and routes can't set them.
 
+A Python route that sets a header the host refuses, such as `connection` or a name with a space, fails with `ROUTE_ERROR`, and the message names the header and says why: `can't send the header connection: routes can't set it`. [ADR 0047](docs/decisions/0047-name-refused-python-headers.md) has the details.
+
 A response finished with trailers fails with `ROUTE_INVALID_RESPONSE`, and the message names them. A `Response` can't carry trailers, so send them as headers instead. [ADR 0040](docs/decisions/0040-refuse-response-trailers-by-name.md) has the details.
 
 A response's `content-length` must match the bytes the route wrote, except in a response to `HEAD` or a `304`, which may declare the length of the body HTTP doesn't send, as Go's `http.ServeContent` and `http.FileServer` do. The body of either is left out. [ADR 0042](docs/decisions/0042-allow-lengths-of-unsent-bodies.md) has the details.
