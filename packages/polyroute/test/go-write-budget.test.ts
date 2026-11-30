@@ -103,6 +103,19 @@ describe.each(["jco", "wasmtime"] as const)("Go response write budget in %s", (r
     expect(await response.text()).toBe("a,b");
   });
 
+  // Neither runtime can send an informational response, so the writer skips
+  // it, and the final status is the one net/http would send.
+  it.each([
+    ["103", 200],
+    ["103&then", 201],
+    ["100", 200],
+  ])("skips an informational %s status", async (query, status) => {
+    const response = await route.fetch(new Request(`http://localhost/?informational=${query}`));
+    expect(response.status).toBe(status);
+    expect(response.headers.get("link")).toBe("</a.css>; rel=preload");
+    expect(await response.text()).toBe("ok");
+  });
+
   // A middleware that sets a header after the handler has written, which
   // net/http ignores.
   it("ignores a header set after the response has started", async () => {
