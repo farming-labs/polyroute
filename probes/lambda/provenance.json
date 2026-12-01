@@ -32,6 +32,7 @@
     "ADR 0040 re-reviews refusing response trailers; the probe worker's collect refuses a body finished with trailers by name, as the addon's does.",
     "ADR 0042 re-reviews response bodies HTTP doesn't send; the probe worker links the addon's unsent_body.rs source directly and marks HEAD requests as the addon does.",
     "ADR 0047 re-reviews naming refused Python response headers; the probe worker builds the addon's python_http.rs, so a refused header answers with the same internal-error.",
-    "ADR 0049 re-reviews naming error codes as jco does; the probe worker builds the addon's error_code.rs, so a route's error code reads the same."
+    "ADR 0049 re-reviews naming error codes as jco does; the probe worker builds the addon's error_code.rs, so a route's error code reads the same.",
+    "ADR 0050 re-reviews dropping the length of a 204 or 205 body that isn't sent; the probe host leaves out content-length with the body, as createResponse does."
   ]
 }

@@ -419,8 +419,10 @@ impl NativeRoute {
             response = response.header("server-timing", self.timing(arrived, &result));
         }
         // A response to HEAD, or a 304, may declare the length of the body it
-        // doesn't send (ADR 0042).
+        // doesn't send (ADR 0042). A 204 or 205 loses its length with its
+        // body: HTTP/1.1 reads a 205's length as bytes still to come (ADR 0050).
         let unsent = method == "HEAD" || result.status == 304;
+        let no_body = unsent || matches!(result.status, 204 | 205);
         for [name, value] in result.headers.as_chunks::<2>().0 {
             if name == "content-length" {
                 let length: usize = value
@@ -430,14 +432,13 @@ impl NativeRoute {
                     unsent || length == result.body.len(),
                     "content-length mismatch; declare the actual body size"
                 );
+                if !unsent && no_body {
+                    continue;
+                }
             }
             response = response.header(name, latin1_bytes(value));
         }
-        let body = if method == "HEAD" || matches!(result.status, 204 | 205 | 304) {
-            Vec::new()
-        } else {
-            result.body
-        };
+        let body = if no_body { Vec::new() } else { result.body };
         Ok(response.body(body)?)
     }
 }

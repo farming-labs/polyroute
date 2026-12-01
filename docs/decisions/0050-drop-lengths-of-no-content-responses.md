@@ -32,4 +32,4 @@ The body is still left out without an error. Whether a route that writes a body 
 
 ## Consequences
 
-- The Lambda probe's `route.rs` has its own copy of the response check and still passes the header through. The probe is a private standalone extraction, not a production host.
+- The Lambda probe's `route.rs` has its own copy of the response check, so it drops the header the same way, and its cases send a `204` and a `205` to the echo fixture. Its Lambda host passed the route's length through before this change. Its Vercel host didn't: hyper, the HTTP server it uses, replaces the length with the body's and declares `content-length: 0` for an empty `205`, which RFC 9110 allows.
