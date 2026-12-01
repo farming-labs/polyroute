@@ -17,7 +17,7 @@ Other methods, such as `PURGE`, still reach a route only through `fetch`, and a 
 ## Verification
 
 - `test/build.test.ts`: a Rust route's module exports `fetch` under all eight names, and its `QUERY` export answers a `QUERY` request with the route's own `method=QUERY`. On main, `QUERY` is `undefined`.
-- `test/build.test.ts` (jco) and `test/wasmtime.test.ts`: the Python echo route's `def QUERY` answers a `QUERY` request with its JSON body, and the route's `405` lists `GET, HEAD, POST, QUERY`. On main, the request gets `405`.
+- `test/build.test.ts` (jco) and `test/wasmtime.test.ts`: the Python echo route's `def QUERY` answers a `QUERY` request with the body it parsed, wrapped as `{"query": ...}`, and the route's `405` lists `GET, HEAD, POST, QUERY`. On main, the request gets `405`.
 
 ## Consequences
 
