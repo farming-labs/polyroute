@@ -52,6 +52,24 @@ afterAll(async () => {
   await rm(outDir, { recursive: true, force: true });
 });
 
+// Frameworks such as Farm look up a route's handler by method, and their
+// routes take QUERY as well as the methods every framework knows.
+describe("method exports", () => {
+  it("exports the fetch handler under each method a framework looks up", async () => {
+    const entry = await buildServerEntry("method-exports-entry.ts", path.join(outDir, "methods"));
+    const { echo } = (await import(pathToFileURL(entry.file).href)) as {
+      echo: Record<string, (request: Request) => Promise<Response>>;
+    };
+    for (const method of ["GET", "HEAD", "QUERY", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+      expect(echo[method], method).toBe(echo.fetch);
+    }
+    const response = await echo.QUERY!(
+      new Request("http://localhost/api/echo", { method: "QUERY", body: "q" }),
+    );
+    expect(await response.text()).toContain("method=QUERY\n");
+  });
+});
+
 describe("production build", () => {
   it("bundles the runtime and bindings so the output imports nothing but node: builtins", () => {
     expect(built.code).not.toMatch(/^\s*import\s[^;]*?from\s*["'](?!node:)/m);
@@ -485,7 +503,19 @@ describe("Python routes", () => {
       new Request("http://localhost/api/py", { method: "DELETE" }),
     );
     expect(remove.status).toBe(405);
-    expect(remove.headers.get("allow")).toBe("GET, HEAD, POST");
+    expect(remove.headers.get("allow")).toBe("GET, HEAD, POST, QUERY");
+  });
+
+  it("answers QUERY from a QUERY function", async () => {
+    const response = await routes.python.fetch(
+      new Request("http://localhost/api/py", {
+        method: "QUERY",
+        headers: { "content-type": "application/json" },
+        body: '{"q":1}',
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ query: { q: 1 } });
   });
 
   it("turns an exception into ROUTE_TRAPPED that carries the traceback", async () => {

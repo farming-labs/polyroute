@@ -10,6 +10,7 @@ declare module "*.rs" {
   export const fetch: FetchHandler;
   export const GET: FetchHandler;
   export const HEAD: FetchHandler;
+  export const QUERY: FetchHandler;
   export const POST: FetchHandler;
   export const PUT: FetchHandler;
   export const PATCH: FetchHandler;
@@ -25,6 +26,7 @@ declare module "*.go" {
   export const fetch: FetchHandler;
   export const GET: FetchHandler;
   export const HEAD: FetchHandler;
+  export const QUERY: FetchHandler;
   export const POST: FetchHandler;
   export const PUT: FetchHandler;
   export const PATCH: FetchHandler;
@@ -40,6 +42,7 @@ declare module "*.py" {
   export const fetch: FetchHandler;
   export const GET: FetchHandler;
   export const HEAD: FetchHandler;
+  export const QUERY: FetchHandler;
   export const POST: FetchHandler;
   export const PUT: FetchHandler;
   export const PATCH: FetchHandler;
@@ -55,6 +58,7 @@ declare module "*.wasm" {
   export const fetch: FetchHandler;
   export const GET: FetchHandler;
   export const HEAD: FetchHandler;
+  export const QUERY: FetchHandler;
   export const POST: FetchHandler;
   export const PUT: FetchHandler;
   export const PATCH: FetchHandler;
