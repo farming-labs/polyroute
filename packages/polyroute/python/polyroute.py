@@ -126,7 +126,11 @@ class _IncomingRequest(Request):
 
 
 class Response:
-    """A response to send. `body` may be `str` (sent as UTF-8), `bytes`, or `None`."""
+    """A response to send. `body` may be `str` (sent as UTF-8), `bytes`, or `None`.
+
+    A `str` body is typed `text/plain;charset=UTF-8` unless `headers` sets a
+    `content-type`, as a TypeScript route's `new Response(string)` is.
+    """
 
     def __init__(
         self,
@@ -134,19 +138,23 @@ class Response:
         status: int = 200,
         headers: Optional[Headers] = None,
     ) -> None:
-        if isinstance(body, str):
-            body = body.encode("utf-8")
-        self.body: bytes = body or b""
-        self.status = status
         items = headers.items() if isinstance(headers, Mapping) else (headers or [])
         self.headers: List[Tuple[str, str]] = [(name, value) for name, value in items]
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+            self._type("text/plain;charset=UTF-8")
+        self.body: bytes = body or b""
+        self.status = status
 
     @classmethod
     def json(cls, data: Any, status: int = 200, headers: Optional[Headers] = None) -> "Response":
-        response = cls(_json.dumps(data, separators=(",", ":")), status, headers)
-        if not any(name.lower() == "content-type" for name, _ in response.headers):
-            response.headers.append(("content-type", "application/json"))
+        response = cls(_json.dumps(data, separators=(",", ":")).encode("utf-8"), status, headers)
+        response._type("application/json")
         return response
+
+    def _type(self, content_type: str) -> None:
+        if not any(name.lower() == "content-type" for name, _ in self.headers):
+            self.headers.append(("content-type", content_type))
 
 
 Handler = Callable[[Request], Any]

@@ -60,6 +60,17 @@ describe.each([
     expect(generator.headers.get("x-1")).toBe("1");
   });
 
+  // A TypeScript route's `new Response(string)` sends the same type.
+  it("types a str body as UTF-8 text unless the route sets a type", async () => {
+    const text = await request("text");
+    expect(text.headers.get("content-type")).toBe("text/plain;charset=UTF-8");
+    expect(await text.text()).toBe("snow \u2603");
+    const html = await request("html");
+    expect(html.headers.get("content-type")).toBe("text/html");
+    const bytes = await request("binary");
+    expect(bytes.headers.has("content-type")).toBe(false);
+  });
+
   it.each(["cycle", "object"])("encodes again after a %s JSON error", async (testCase) => {
     expect(await (await request(testCase)).json()).toEqual({ recovered: true });
     expect(await (await request()).text()).toBe(expectedBody);
