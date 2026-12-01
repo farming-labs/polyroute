@@ -196,9 +196,15 @@ console.log("prepared");`;
 
   // wstd declares the length of the body the route wrote. A client reads a
   // 205's content-length as bytes still to come, so it goes with the body.
-  it.each([204, 205])("drops the length of the body a %i leaves out", async (status) => {
+  // HEAD loses it too: a 204 can't declare a length, and a 205 has no body.
+  it.each([
+    ["GET", 204],
+    ["GET", 205],
+    ["HEAD", 204],
+    ["HEAD", 205],
+  ] as const)("drops the length of the body a %s %i leaves out", async (method, status) => {
     const response = await routes.echo.fetch(
-      new Request(`http://localhost/api/echo?status=${status}`),
+      new Request(`http://localhost/api/echo?status=${status}`, { method }),
     );
     expect(response.status).toBe(status);
     expect(response.headers.get("x-served-by")).toBe("rust");

@@ -19,17 +19,17 @@ Node's `fetch` finished the `205` either way.
 
 ## Decision
 
-When `createResponse` leaves out the body of a `204` or `205`, it removes `content-length` too. Both runtimes build their `Response` there, so one change covers jco and wasmtime.
+`createResponse` removes the `content-length` of a `204` or `205` along with its body, whatever the request's method. Both runtimes build their `Response` there, so one change covers jco and wasmtime.
 
-A response to `HEAD`, or a `304`, keeps its length, as [ADR 0042](0042-allow-lengths-of-unsent-bodies.md) allows: there it describes the representation, and clients read no body. A declared length is still checked against the bytes written before it's removed, so a `205` that declares `2` and writes 3 bytes still fails, as before.
+Any other response to `HEAD`, and a `304`, keeps its length, as [ADR 0042](0042-allow-lengths-of-unsent-bodies.md) allows: there it describes the representation, and clients read no body. A `204` can't declare a length in answer to `HEAD` either (RFC 9110, section 8.6), and the length a `HEAD` declares is the one a `GET` would send, which for a `205` is none. A declared length is still checked before it's removed: a `205` that declares `2` and writes 3 bytes still fails, as before, and a non-digit length in answer to `HEAD` is still refused.
 
 The body is still left out without an error. Whether a route that writes a body in a `204` or `205` should fail is a separate decision.
 
 ## Verification
 
-- `test/build.test.ts` (jco) and `test/wasmtime.test.ts`: the echo fixture answers `?status=204` and `?status=205` with a body, and the response has no `content-length` and no body. All four cases fail without the change.
+- `test/build.test.ts` (jco) and `test/wasmtime.test.ts`: the echo fixture answers `?status=204` and `?status=205` with a body, to `GET` and to `HEAD`, and the response has no `content-length` and no body. All eight cases fail without the change.
 - The table above, from the probe's built routes.
 
 ## Consequences
 
-- The Lambda probe's `route.rs` has its own copy of the response check, so it drops the header the same way, and its cases send a `204` and a `205` to the echo fixture. Its Lambda host passed the route's length through before this change. Its Vercel host didn't: hyper, the HTTP server it uses, replaces the length with the body's and declares `content-length: 0` for an empty `205`, which RFC 9110 allows.
+- The Lambda probe's `route.rs` has its own copy of the response check, so it drops the header the same way, and its echo case sends a `204` and a `205` to `GET` and `HEAD`. Before this change, its Lambda host passed the route's length through, and so did its Vercel host for a `HEAD` `204`. For a `GET`, hyper, the HTTP server the Vercel host uses, replaces the length with the body's and declares `content-length: 0` for an empty `205`, which RFC 9110 allows.
