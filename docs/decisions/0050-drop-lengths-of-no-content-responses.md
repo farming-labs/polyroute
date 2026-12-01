@@ -21,7 +21,7 @@ Node's `fetch` finished the `205` either way.
 
 `createResponse` removes the `content-length` of a `204` or `205` along with its body, whatever the request's method. Both runtimes build their `Response` there, so one change covers jco and wasmtime.
 
-Any other response to `HEAD`, and a `304`, keeps its length, as [ADR 0042](0042-allow-lengths-of-unsent-bodies.md) allows: there it describes the representation, and clients read no body. A `204` can't declare a length in answer to `HEAD` either (RFC 9110, section 8.6), and the length a `HEAD` declares is the one a `GET` would send, which for a `205` is none. A declared length is still checked before it's removed: a `205` that declares `2` and writes 3 bytes still fails, as before, and a non-digit length in answer to `HEAD` is still refused.
+Any other response to `HEAD`, and a `304`, keeps its length, as [ADR 0042](0042-allow-lengths-of-unsent-bodies.md) allows: there it describes the representation, and clients read no body. A `204` can't declare a length in answer to `HEAD` either (RFC 9110, section 8.6), and the length a `HEAD` declares is the one a `GET` would send, which for a `205` is none. A declared length is still checked before it's removed, as ADR 0042 checks it: a `205` to `GET` that declares `2` and writes 3 bytes still fails, as before, and in answer to `HEAD`, where the bytes written aren't compared, a non-digit length is still refused.
 
 The body is still left out without an error. Whether a route that writes a body in a `204` or `205` should fail is a separate decision.
 
