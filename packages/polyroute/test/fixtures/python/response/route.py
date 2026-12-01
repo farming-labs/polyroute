@@ -44,6 +44,10 @@ def GET(request: Request) -> Response:
             "latin1": [("x-probe", "café")],
         }.get(case, [])
         return Response(b"" if case == "empty" else bytes([0, 255, 128, 1]), headers=headers)
+    if case == "text":
+        return Response("snow ☃")
+    if case == "html":
+        return Response("<p>snow</p>", headers={"Content-Type": "text/html"})
     status = {
         "created": 201,
         "float": 200.0,
