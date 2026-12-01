@@ -125,7 +125,10 @@ export function assertInstanceLimit(name: string, value: number): void {
 /**
  * Checks the declared length and leaves out the body where HTTP allows none.
  * A response to `HEAD`, or a `304`, may declare the length of the body it
- * doesn't send, so only the value is checked.
+ * doesn't send, so only the value is checked. A `204` or `205` loses its
+ * length with its body, whatever the method: a `204` can't declare one, and
+ * HTTP/1.1 reads a `205`'s `content-length` as bytes still to come, so a
+ * client would wait for them (ADR 0050).
  */
 export function createResponse(
   route: string,
@@ -149,6 +152,7 @@ export function createResponse(
     );
   }
 
+  if (status === 204 || status === 205) headers.delete("content-length");
   const hasNullBody = method === "HEAD" || NULL_BODY_STATUSES.has(status);
   return new Response(hasNullBody ? null : bytes, { status, headers });
 }

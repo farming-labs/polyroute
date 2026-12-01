@@ -32,6 +32,20 @@ export async function runCases({ fixture, check }) {
           r.text,
           `method=POST\npath=/hello?name=farm\ngreeting=hello\nbody=${"a".repeat(65536)}\n`,
         );
+        // A 204 or 205 sends no body, so the length wstd declared goes with it,
+        // in answer to HEAD too. Over HTTP, hyper declares a 205's zero-length
+        // content itself.
+        for (const method of ["GET", "HEAD"])
+          for (const status of [204, 205]) {
+            const empty = await h.request(`/?status=${status}`, { method });
+            assert.equal(empty.status, status);
+            const length = empty.headers["content-length"];
+            assert.ok(
+              length === undefined || (status === 205 && length === "0"),
+              `${method} ${status} declared content-length: ${length}`,
+            );
+            assert.equal(empty.bytes.length, 0);
+          }
       }),
     );
     await check(`Go response write budget and recovery reuse=${!perRequest}`, () =>
