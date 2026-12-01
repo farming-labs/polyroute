@@ -14,3 +14,7 @@ def GET(request: Request) -> Response:
 def POST(request: Request) -> Response:
     payload = request.json()
     return Response.json({"received": payload, "length": len(request.body)}, status=201)
+
+
+def QUERY(request: Request) -> Response:
+    return Response.json({"query": request.json()})

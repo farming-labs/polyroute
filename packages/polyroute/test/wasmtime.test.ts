@@ -259,6 +259,18 @@ describe("Python routes in wasmtime", () => {
     expect(await response.json()).toEqual({ received: { a: 1 }, length: 7 });
   });
 
+  it("answers QUERY from a QUERY function", async () => {
+    const response = await routes.python.fetch(
+      new Request("http://localhost/api/py", {
+        method: "QUERY",
+        headers: { "content-type": "application/json" },
+        body: '{"q":1}',
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ query: { q: 1 } });
+  });
+
   it("turns an exception into ROUTE_TRAPPED that carries the traceback", async () => {
     await expect(routes.pythonRaise.fetch(new Request("http://localhost/"))).rejects.toMatchObject({
       code: "ROUTE_TRAPPED",

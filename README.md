@@ -186,7 +186,7 @@ The `polyroute` module comes with the package. It provides:
   polyroute reads the URL, headers, and body from the host the first time the handler uses each, so a handler doesn't pay for what it doesn't read ([ADR 0032](docs/decisions/0032-read-python-requests-on-first-use.md)). [ADR 0041](docs/decisions/0041-look-up-python-request-fields-like-fetch.md) covers the lookups.
 - `Response(body=None, status=200, headers=None)`, where `body` may be `str`, `bytes`, or `None`. There's also `Response.json(data, status=200, headers=None)`.
 
-A method the route doesn't define gets `405` with an `allow` header, and `HEAD` falls back to `GET`. A handler can be `async def`, to [send requests](#outbound-requests) with `polyroute_fetch`.
+A function named `GET`, `HEAD`, `QUERY`, `POST`, `PUT`, `PATCH`, `DELETE`, or `OPTIONS` handles that method. Any other method, and one the route doesn't define, gets `405` with an `allow` header, and `HEAD` falls back to `GET`. A handler can be `async def`, to [send requests](#outbound-requests) with `polyroute_fetch`.
 
 Modules next to the route can be imported, as can the standard library. componentize-py imports the route at build time and snapshots it, so top-level code runs once, during the build. CPython 3.14 runs inside the component, whatever Python installed componentize-py.
 
@@ -198,13 +198,13 @@ Core Wasm modules aren't components, so polyroute leaves them, and imports with 
 
 ## What a route module exports
 
-| Export                                                     | Value                                                                    |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `default`                                                  | `{ route, fetch, prepare }`, where `route` is the file's path            |
-| `fetch`                                                    | The fetch handler                                                        |
-| `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` | The same fetch handler, for frameworks that look up a handler per method |
+| Export                                                              | Value                                                                    |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `default`                                                           | `{ route, fetch, prepare }`, where `route` is the file's path            |
+| `fetch`                                                             | The fetch handler                                                        |
+| `GET`, `HEAD`, `QUERY`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` | The same fetch handler, for frameworks that look up a handler per method |
 
-Every method reaches the route, and the route decides what to do with it.
+Every method reaches the route, and the route decides what to do with it. A framework that looks up a handler per method sends only the methods it finds, so the module exports `QUERY`, which Farm's routes take, as well ([ADR 0052](docs/decisions/0052-export-query-handlers.md)).
 
 ## Instances
 

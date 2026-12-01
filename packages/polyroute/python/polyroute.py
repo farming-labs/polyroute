@@ -30,7 +30,7 @@ from wit_world.imports import streams, types
 
 __all__ = ["Request", "Response", "create_handler"]
 
-METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+METHODS = ("GET", "HEAD", "QUERY", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 
 _METHOD_NAMES = {
     types.Method_Get: "GET",

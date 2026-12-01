@@ -98,7 +98,8 @@ const ROUTE_FILE = new RegExp(
 );
 // Vite's own asset queries, such as `route.rs?raw` or `module.wasm?init`.
 const VITE_QUERY = /[?&](?:raw|url|init|inline|no-inline|worker|sharedworker)(?:[&=]|$)/;
-const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
+// The methods frameworks look up a handler for, Farm's QUERY among them.
+const METHODS = ["GET", "HEAD", "QUERY", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
 
 function runtimeEntry(name: "index" | "wasmtime"): string {
   const built = fileURLToPath(new URL(`./runtime/${name}.js`, import.meta.url));
