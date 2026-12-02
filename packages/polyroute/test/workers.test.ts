@@ -229,6 +229,7 @@ describe("experimental.workers options", () => {
   });
 
   it.each([
+    [[], "`experimental.workers` must be `true` or an object"],
     [{ threads: 0 }, "`experimental.workers.threads` must be a positive integer, but it's 0."],
     [{ routes: [] }, "`experimental.workers.routes` must list route files"],
     [{ routes: ["app/api/primes"] }, "`experimental.workers.routes` must list route files"],

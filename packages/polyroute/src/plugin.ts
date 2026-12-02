@@ -104,7 +104,10 @@ function resolveWorkerOptions(
   runtime: Runtime,
 ): ResolvedWorkerOptions | undefined {
   if (workers === undefined || workers === false) return undefined;
-  if (workers !== true && (typeof workers !== "object" || workers === null)) {
+  if (
+    workers !== true &&
+    (typeof workers !== "object" || workers === null || Array.isArray(workers))
+  ) {
     throw new PolyrouteError(
       "INVALID_OPTIONS",
       `\`experimental.workers\` must be \`true\` or an object, but it's ${JSON.stringify(workers)}.`,
