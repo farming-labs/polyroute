@@ -42,6 +42,10 @@
       "types": "./dist/runtime/wasmtime.d.ts",
       "default": "./dist/runtime/wasmtime.js"
     },
+    "./runtime/workers": {
+      "types": "./dist/runtime/workers.d.ts",
+      "default": "./dist/runtime/workers.js"
+    },
     "./modules": {
       "types": "./modules.d.ts"
     },

@@ -69,6 +69,8 @@ jobs:
       - run: pnpm test
       - run: pnpm smoke
       - run: pnpm smoke:packed
+      # Every route on worker threads (`experimental.workers`), from the tarball.
+      - run: pnpm smoke:packed --workers
       - name: Preserve the jco build for matched benchmarks
         if: inputs.benchmark && matrix.node == 24 && runner.os != 'Windows'
         run: |

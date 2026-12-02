@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,12 +53,95 @@ export const RUNTIMES: readonly Runtime[] = ["jco", "wasmtime"];
 export interface ExperimentalOptions {
   /** Defaults to `"jco"`. See {@link Runtime}. */
   runtime?: Runtime;
+  /**
+   * Runs routes on worker threads, so their WebAssembly doesn't block the
+   * server's main thread, and a route can serve requests on several CPU cores
+   * at once. Each worker route gets its own pool of threads, and each thread
+   * its own instances of the route.
+   *
+   * Worth it for a route that computes for milliseconds. A route that does
+   * little work gets slower: each request costs a message to a thread and
+   * back. Applies to `vite build`; dev serves routes on the main thread.
+   *
+   * - `true`: every route runs on worker threads.
+   * - `{ routes, threads }`: see {@link WorkerOptions}.
+   *
+   * @example
+   * polyroute({ experimental: { workers: { routes: ["app/api/primes/route.rs"] } } })
+   */
+  workers?: boolean | WorkerOptions;
+}
+
+export interface WorkerOptions {
+  /**
+   * Route files that run on worker threads, relative to Vite's `root`, such as
+   * `"app/api/primes/route.rs"`. Defaults to every route. A build fails when it
+   * loads routes but none of them is a listed file.
+   */
+  routes?: string[];
+  /**
+   * Worker threads per route. Defaults to one less than the server's
+   * `os.availableParallelism()`, and at least 1.
+   */
+  threads?: number;
+}
+
+interface ResolvedWorkerOptions {
+  /** `undefined` means every route. */
+  routes: ReadonlySet<string> | undefined;
+  threads: number | undefined;
 }
 
 interface ResolvedPolyrouteOptions {
   instances: InstanceMode;
   outbound: OutboundOptions | undefined;
   runtime: Runtime;
+  workers: ResolvedWorkerOptions | undefined;
+}
+
+function resolveWorkerOptions(
+  workers: ExperimentalOptions["workers"],
+  runtime: Runtime,
+): ResolvedWorkerOptions | undefined {
+  if (workers === undefined || workers === false) return undefined;
+  if (workers !== true && (typeof workers !== "object" || workers === null)) {
+    throw new PolyrouteError(
+      "INVALID_OPTIONS",
+      `\`experimental.workers\` must be \`true\` or an object, but it's ${JSON.stringify(workers)}.`,
+    );
+  }
+  if (runtime === "wasmtime") {
+    throw new PolyrouteError(
+      "INVALID_OPTIONS",
+      '`experimental.workers` runs routes with jco, so it can\'t be combined with `experimental.runtime: "wasmtime"` yet. Remove one of them.',
+    );
+  }
+  const { routes, threads } = workers === true ? {} : workers;
+  if (threads !== undefined && (!Number.isInteger(threads) || threads < 1)) {
+    throw new PolyrouteError(
+      "INVALID_OPTIONS",
+      `\`experimental.workers.threads\` must be a positive integer, but it's ${JSON.stringify(threads)}.`,
+    );
+  }
+  if (routes !== undefined) {
+    const invalid = Array.isArray(routes)
+      ? routes.filter((route) => typeof route !== "string" || findLanguage(route) === undefined)
+      : [routes];
+    if (invalid.length > 0 || !Array.isArray(routes) || routes.length === 0) {
+      throw new PolyrouteError(
+        "INVALID_OPTIONS",
+        `\`experimental.workers.routes\` must list route files relative to Vite's \`root\`, such as \`"app/api/primes/route.rs"\`, but it's ${JSON.stringify(routes)}.`,
+      );
+    }
+  }
+  return {
+    routes: routes === undefined ? undefined : new Set(routes.map(normalizeRoutePath)),
+    threads,
+  };
+}
+
+function normalizeRoutePath(route: string): string {
+  return path.posix.normalize(route.split("\\").join("/")).replace(/^\.\//, "");
 }
 
 function resolveOptions(options: PolyrouteOptions): ResolvedPolyrouteOptions {
@@ -86,13 +170,20 @@ function resolveOptions(options: PolyrouteOptions): ResolvedPolyrouteOptions {
       `\`experimental.runtime\` must be ${RUNTIMES.map((name) => `"${name}"`).join(" or ")}, but it's ${JSON.stringify(runtime)}.`,
     );
   }
-  return { instances, outbound, runtime };
+  const workers = resolveWorkerOptions(experimental.workers, runtime);
+  return { instances, outbound, runtime, workers };
 }
 
 const RUNTIME_ID = "@farming-labs/polyroute/runtime";
 const WASMTIME_RUNTIME_ID = "@farming-labs/polyroute/runtime/wasmtime";
+const WORKERS_RUNTIME_ID = "@farming-labs/polyroute/runtime/workers";
 const BINDINGS_ID = "virtual:polyroute/bindings/";
 const RESOLVED_BINDINGS_ID = `\0${BINDINGS_ID}`;
+const WORKER_ID = "virtual:polyroute/worker/";
+const RESOLVED_WORKER_ID = `\0${WORKER_ID}`;
+// Stands in for a worker chunk's path until the chunk that starts it renders.
+// Vite renders `import.meta.ROLLUP_FILE_URL_*` as a public URL, not a file.
+const WORKER_FILE_PLACEHOLDER = /(["'`])polyroute-worker-file:([^"'`]+)\1/g;
 const ROUTE_FILE = new RegExp(
   `\\.(?:${LANGUAGES.flatMap((language) => language.extensions.map((extension) => extension.slice(1))).join("|")})(?:\\?.*)?$`,
 );
@@ -101,7 +192,7 @@ const VITE_QUERY = /[?&](?:raw|url|init|inline|no-inline|worker|sharedworker)(?:
 // The methods frameworks look up a handler for, Farm's QUERY among them.
 const METHODS = ["GET", "HEAD", "QUERY", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
 
-function runtimeEntry(name: "index" | "wasmtime"): string {
+function runtimeEntry(name: "index" | "wasmtime" | "workers"): string {
   const built = fileURLToPath(new URL(`./runtime/${name}.js`, import.meta.url));
   return existsSync(built)
     ? built
@@ -147,27 +238,82 @@ export function createRouteModule(
   coreModuleFiles = false,
   outbound?: OutboundOptions,
 ): string {
-  const coreModules = Object.entries(transpiled.coreModules)
-    .map(([name, encoded]) => {
-      const source = coreModuleFiles
-        ? `new URL(${JSON.stringify(`./${coreModuleFile(transpiled.key, name)}`)}, import.meta.url)`
-        : JSON.stringify(encoded);
-      return `    ${JSON.stringify(name)}: ${source},`;
-    })
-    .join("\n");
   return [
     `import { createWasiHttpHandler } from ${JSON.stringify(RUNTIME_ID)};`,
     `import { instantiate } from ${JSON.stringify(`${BINDINGS_ID}${transpiled.key}.js`)};`,
     "",
     "const route = createWasiHttpHandler({",
+    ...handlerOptionLines(label, transpiled, instances, limits, coreModuleFiles, outbound),
+    "});",
+    "",
+    ...ROUTE_EXPORTS,
+  ].join("\n");
+}
+
+function handlerOptionLines(
+  label: string,
+  transpiled: TranspiledRoute,
+  instances: InstanceMode,
+  limits: InstanceLimits,
+  coreModuleFiles: boolean,
+  outbound: OutboundOptions | undefined,
+): string[] {
+  const coreModules = Object.entries(transpiled.coreModules).map(([name, encoded]) => {
+    const source = coreModuleFiles
+      ? `new URL(${JSON.stringify(`./${coreModuleFile(transpiled.key, name)}`)}, import.meta.url)`
+      : JSON.stringify(encoded);
+    return `    ${JSON.stringify(name)}: ${source},`;
+  });
+  return [
     `  route: ${JSON.stringify(label)},`,
     `  instances: ${JSON.stringify(instances)},`,
     ...limitLines(limits),
     ...(outbound === undefined ? [] : [`  outbound: ${JSON.stringify(outbound)},`]),
     "  instantiate,",
     "  coreModules: {",
-    coreModules,
+    ...coreModules,
     "  },",
+  ];
+}
+
+/**
+ * The module each worker thread of a worker route runs. It reads the route's
+ * core modules from files next to its own chunk.
+ */
+export function createWorkerEntryModule(
+  label: string,
+  transpiled: TranspiledRoute,
+  instances: InstanceMode,
+  limits: InstanceLimits = {},
+  outbound?: OutboundOptions,
+): string {
+  return [
+    `import { serveRouteWorker } from ${JSON.stringify(WORKERS_RUNTIME_ID)};`,
+    `import { instantiate } from ${JSON.stringify(`${BINDINGS_ID}${transpiled.key}.js`)};`,
+    "",
+    "serveRouteWorker({",
+    ...handlerOptionLines(label, transpiled, instances, limits, true, outbound),
+    "});",
+    "",
+  ].join("\n");
+}
+
+/**
+ * The module a worker route compiles to: a pool of threads that each run the
+ * emitted chunk `workerReference` names.
+ */
+export function createWorkerPoolModule(
+  label: string,
+  workerReference: string,
+  threads: number | undefined,
+): string {
+  return [
+    `import { createWorkerPool } from ${JSON.stringify(WORKERS_RUNTIME_ID)};`,
+    "",
+    "const route = createWorkerPool({",
+    `  route: ${JSON.stringify(label)},`,
+    `  worker: new URL(${JSON.stringify(`polyroute-worker-file:${workerReference}`)}, import.meta.url),`,
+    ...(threads === undefined ? [] : [`  threads: ${JSON.stringify(threads)},`]),
     "});",
     "",
     ...ROUTE_EXPORTS,
@@ -219,9 +365,13 @@ export function createWasmtimeRouteModule(
  * web-standard fetch handler.
  */
 export function polyroute(options: PolyrouteOptions = {}): Plugin {
-  const { instances, outbound, runtime } = resolveOptions(options);
+  const { instances, outbound, runtime, workers } = resolveOptions(options);
   let config: ResolvedConfig;
   const bindings = new Map<string, string>();
+  // Worker entry modules by ID, and the routes each build environment loaded,
+  // so a build can tell when `experimental.workers.routes` names none of them.
+  const workerEntries = new Map<string, string>();
+  const loadedRoutes = new Map<string, Set<string>>();
   // Route modules a build loads, by module ID, so their core modules can be
   // written next to whichever chunk each one ends up in.
   const builtRoutes = new Map<string, TranspiledRoute | PrecompiledRoute>();
@@ -237,15 +387,24 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
           'polyroute: `experimental.runtime: "wasmtime"` applies to `vite build`. Dev serves routes with jco.',
         );
       }
+      if (workers !== undefined && config.command === "serve") {
+        config.logger.info(
+          "polyroute: `experimental.workers` applies to `vite build`. Dev serves routes on the main thread.",
+        );
+      }
     },
 
     resolveId: {
       filter: {
-        id: [/^@farming-labs\/polyroute\/runtime(?:\/wasmtime)?$/, /^virtual:polyroute\//],
+        id: [
+          /^@farming-labs\/polyroute\/runtime(?:\/wasmtime|\/workers)?$/,
+          /^virtual:polyroute\//,
+        ],
       },
       handler(id) {
         if (id === RUNTIME_ID) return runtimeEntry("index");
         if (id === WASMTIME_RUNTIME_ID) return runtimeEntry("wasmtime");
+        if (id === WORKERS_RUNTIME_ID) return runtimeEntry("workers");
         return `\0${id}`;
       },
     },
@@ -260,6 +419,16 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
             throw new PolyrouteError(
               "BUILD_FAILED",
               `polyroute has no bindings for \`${key}\`. Import the route file itself, not its generated bindings.`,
+            );
+          }
+          return code;
+        }
+        if (id.startsWith(RESOLVED_WORKER_ID)) {
+          const code = workerEntries.get(id);
+          if (code === undefined) {
+            throw new PolyrouteError(
+              "BUILD_FAILED",
+              `polyroute has no worker module \`${id.slice(1)}\`. Import the route file itself, not its generated modules.`,
             );
           }
           return code;
@@ -320,6 +489,36 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
           );
         }
         const coreModuleFiles = config.command === "build";
+        if (coreModuleFiles && workers?.routes !== undefined) {
+          const loaded = loadedRoutes.get(this.environment.name) ?? new Set<string>();
+          loaded.add(label);
+          loadedRoutes.set(this.environment.name, loaded);
+        }
+        if (
+          coreModuleFiles &&
+          workers !== undefined &&
+          (workers.routes === undefined || workers.routes.has(label))
+        ) {
+          const name = createHash("sha256").update(`${label}\0${transpiled.key}`).digest("hex");
+          const workerName = `polyroute-worker-${name.slice(0, 16)}`;
+          const workerId = `${WORKER_ID}${workerName}.js`;
+          const resolvedWorkerId = `\0${workerId}`;
+          workerEntries.set(
+            resolvedWorkerId,
+            createWorkerEntryModule(
+              label,
+              transpiled,
+              instances,
+              language,
+              transpiled.outbound ? outbound : undefined,
+            ),
+          );
+          builtRoutes.set(resolvedWorkerId, transpiled);
+          // Each worker chunk needs its own name: Rolldown gives emitted
+          // chunks that share a name the same reference.
+          const reference = this.emitFile({ type: "chunk", id: workerId, name: workerName });
+          return createWorkerPoolModule(label, reference, workers.threads);
+        }
         if (coreModuleFiles) builtRoutes.set(id, transpiled);
         return createRouteModule(
           label,
@@ -330,6 +529,33 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
           transpiled.outbound ? outbound : undefined,
         );
       },
+    },
+
+    buildStart() {
+      // A watch-mode rebuild starts its list of loaded routes over.
+      loadedRoutes.delete(this.environment.name);
+    },
+
+    renderChunk(code, chunk) {
+      if (!code.includes("polyroute-worker-file:")) return null;
+      const dir = path.posix.dirname(chunk.fileName);
+      return code.replace(WORKER_FILE_PLACEHOLDER, (_match, quote: string, reference: string) => {
+        const relative = path.posix.relative(dir, this.getFileName(reference));
+        return `${quote}${relative.startsWith("../") ? relative : `./${relative}`}${quote}`;
+      });
+    },
+
+    buildEnd(error) {
+      if (error !== undefined || workers?.routes === undefined) return;
+      const loaded = loadedRoutes.get(this.environment.name);
+      if (loaded === undefined) return;
+      const missing = [...workers.routes].filter((route) => !loaded.has(route));
+      if (missing.length > 0) {
+        throw new PolyrouteError(
+          "INVALID_OPTIONS",
+          `\`experimental.workers.routes\` lists ${missing.map((route) => `\`${route}\``).join(", ")}, but this build loaded no route at that path. It loaded ${[...loaded].map((route) => `\`${route}\``).join(", ")}. List paths relative to Vite's \`root\`.`,
+        );
+      }
     },
 
     generateBundle: {

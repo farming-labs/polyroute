@@ -35,7 +35,12 @@ export type PolyrouteErrorCode =
   /** The route responded with a `wasi:http` error code instead of a response. */
   | "ROUTE_ERROR"
   /** The route produced a response that can't be sent as-is. */
-  | "ROUTE_INVALID_RESPONSE";
+  | "ROUTE_INVALID_RESPONSE"
+  /**
+   * A worker thread serving the route (`experimental.workers`) failed or
+   * exited, or the route was closed.
+   */
+  | "ROUTE_WORKER_FAILED";
 
 export class PolyrouteError extends Error {
   readonly code: PolyrouteErrorCode;

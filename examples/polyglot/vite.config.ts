@@ -6,7 +6,11 @@ export default defineConfig(({ mode }) => ({
   plugins: [
     polyroute({
       outbound: { allow: ["127.0.0.1", "localhost"] },
-      experimental: { runtime: mode === "wasmtime" ? "wasmtime" : "jco" },
+      experimental: {
+        runtime: mode === "wasmtime" ? "wasmtime" : "jco",
+        // `--mode workers` runs every route on worker threads.
+        workers: mode === "workers",
+      },
     }),
   ],
   build: {
