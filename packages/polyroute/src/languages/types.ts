@@ -11,6 +11,14 @@ export interface RouteBuildInput {
   cacheDir: string;
   /** Runtime the built component must link against. Development uses jco. */
   runtime?: Runtime;
+  /** Set when a Go route builds with TinyGo. Development builds with Go. */
+  tinygo?: TinyGoBuild | undefined;
+}
+
+/** How a Go route builds with TinyGo. See `experimental.tinygo`. */
+export interface TinyGoBuild {
+  /** TinyGo's `-scheduler`. `"none"` is faster but can't start goroutines. */
+  scheduler: "asyncify" | "none";
 }
 
 export interface RouteBuildResult {

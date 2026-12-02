@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PolyrouteError } from "../errors.js";
-import { prepareGoSdkPatch } from "./go-sdk.js";
+import { GO_SDK_MODULE, copyModule, prepareGoSdkPatch, writeCacheDirectory } from "./go-sdk.js";
 import { createQueue, runTool } from "./process.js";
-import type { Language, RouteBuildInput, RouteBuildResult } from "./types.js";
+import type { Language, RouteBuildInput, RouteBuildResult, TinyGoBuild } from "./types.js";
 
 export const COMPONENTIZE_GO_VERSION = "v0.5.3";
 export const GO_WASI_VERSION = "v0.1.3-0.20261119173204-d97e27847973";
@@ -44,6 +44,7 @@ export async function buildGoRoute({
   routeFile,
   label,
   cacheDir,
+  tinygo,
 }: RouteBuildInput): Promise<RouteBuildResult> {
   const routeDir = path.dirname(routeFile);
   // componentize-go only finds its WIT when it runs from the module root, so
@@ -91,25 +92,168 @@ export async function buildGoRoute({
     cacheDir,
     version: GO_WASI_VERSION,
     missing,
+    compiler: tinygo === undefined ? "go" : "tinygo",
   });
   try {
-    const result = await runTool("go", ["tool", "componentize-go", "build", "-o", output], {
-      cwd: routeDir,
-      missing,
-      ...(sdk.patched ? { env: sdk.env } : {}),
-    });
-    if (result.exitCode !== 0) {
-      const diagnostics = `${result.stdout}${result.stderr}`.trimEnd();
-      throw new PolyrouteError(
-        "BUILD_FAILED",
-        `componentize-go couldn't build \`${label}\`:\n\n${diagnostics}${componentizeGoHint(diagnostics)}`,
-      );
+    if (tinygo !== undefined) {
+      // TinyGo links its own `cabi_realloc`, which the stock SDK runtime
+      // exports too, so only the patched copy builds.
+      if (!sdk.patched) {
+        throw new PolyrouteError(
+          "BUILD_FAILED",
+          `\`experimental.tinygo\` builds \`${label}\` with polyroute's patched copy of ${GO_SDK_MODULE} ${GO_WASI_VERSION}, which it can't use here: ${sdk.reason}. Require that version, or remove \`experimental.tinygo\`.`,
+        );
+      }
+      await buildWithTinyGo({ routeDir, label, cacheDir, output, tinygo, sdk });
+    } else {
+      const result = await runTool("go", ["tool", "componentize-go", "build", "-o", output], {
+        cwd: routeDir,
+        missing,
+        ...(sdk.patched ? { env: sdk.env } : {}),
+      });
+      if (result.exitCode !== 0) {
+        const diagnostics = `${result.stdout}${result.stderr}`.trimEnd();
+        throw new PolyrouteError(
+          "BUILD_FAILED",
+          `componentize-go couldn't build \`${label}\`:\n\n${diagnostics}${componentizeGoHint(diagnostics)}`,
+        );
+      }
     }
     return { wasm: await readFile(output), sources: await listGoSources(routeDir) };
   } finally {
     await rm(output, { force: true });
     if (sdk.patched) await sdk.dispose();
   }
+}
+
+// The world a TinyGo build targets: the SDK's handler world plus the WASI
+// imports TinyGo's own runtime links, which are a newer 0.2 release.
+const TINYGO_WORLD = "polyroute-tinygo";
+
+interface TinyGoInput {
+  routeDir: string;
+  label: string;
+  cacheDir: string;
+  output: string;
+  tinygo: TinyGoBuild;
+  sdk: { env: { GOFLAGS: string }; sdkDir: string };
+}
+
+async function buildWithTinyGo({
+  routeDir,
+  label,
+  cacheDir,
+  output,
+  tinygo,
+  sdk,
+}: TinyGoInput): Promise<void> {
+  const missing = `\`experimental.tinygo\` builds \`${label}\` with TinyGo, but \`tinygo\` isn't on PATH. Install TinyGo 0.45 or later from https://tinygo.org/getting-started/install/, or remove \`experimental.tinygo\`.`;
+  const env = await runTool("tinygo", ["env", "TINYGOROOT"], { cwd: routeDir, missing });
+  const root = env.stdout.trim();
+  if (env.exitCode !== 0 || root === "") {
+    throw new PolyrouteError(
+      "BUILD_FAILED",
+      `\`tinygo env TINYGOROOT\` failed, so polyroute can't find TinyGo's WASI files:\n\n${`${env.stdout}${env.stderr}`.trimEnd()}`,
+    );
+  }
+  const witDir = await prepareTinyGoWit(root, sdk.sdkDir, cacheDir);
+  const result = await runTool(
+    "tinygo",
+    [
+      "build",
+      "-target=wasip2",
+      "-opt=2",
+      "-no-debug",
+      `-scheduler=${tinygo.scheduler}`,
+      "-wit-package",
+      witDir,
+      "-wit-world",
+      TINYGO_WORLD,
+      "-o",
+      output,
+      ".",
+    ],
+    { cwd: routeDir, missing, env: sdk.env },
+  );
+  if (result.exitCode !== 0) {
+    throw tinyGoFailure(label, `${result.stdout}${result.stderr}`.trimEnd(), tinygo);
+  }
+}
+
+/** The error for a failed TinyGo build, with the next step when its output doesn't say. */
+export function tinyGoFailure(
+  label: string,
+  diagnostics: string,
+  tinygo: TinyGoBuild,
+): PolyrouteError {
+  if (/could not find wasm-opt|"wasm-tools": executable file not found/.test(diagnostics)) {
+    return new PolyrouteError(
+      "TOOLCHAIN_MISSING",
+      `TinyGo couldn't build \`${label}\`: its \`wasip2\` target runs \`wasm-tools\` and binaryen's \`wasm-opt\`, and one of them isn't on PATH. Install both, or remove \`experimental.tinygo\`.\n\n${diagnostics}`,
+    );
+  }
+  const hint =
+    tinygo.scheduler === "none" && diagnostics.includes("scheduler")
+      ? '\n\nThe route or a package it uses starts a goroutine, which `scheduler: "none"` doesn\'t allow. Remove `scheduler: "none"` from `experimental.tinygo`.'
+      : "";
+  return new PolyrouteError(
+    "BUILD_FAILED",
+    `TinyGo couldn't build \`${label}\`:\n\n${diagnostics}${hint}`,
+  );
+}
+
+/**
+ * Writes a WIT package with the SDK's worlds, the WASI packages TinyGo's
+ * runtime imports, and a world with both, once per SDK and TinyGo release.
+ */
+async function prepareTinyGoWit(root: string, sdkDir: string, cacheDir: string): Promise<string> {
+  const target = JSON.parse(await readFile(path.join(root, "targets", "wasip2.json"), "utf8")) as {
+    "wit-package"?: unknown;
+    "wit-world"?: unknown;
+  };
+  const world = target["wit-world"];
+  const version =
+    typeof world === "string" ? /^wasi:cli\/command@(0\.2\.\d+)$/.exec(world)?.[1] : undefined;
+  if (version === undefined || typeof target["wit-package"] !== "string") {
+    throw new PolyrouteError(
+      "BUILD_FAILED",
+      `TinyGo's \`wasip2\` target in \`${root}\` targets \`${String(world)}\`, and polyroute only knows TinyGo releases whose target is \`wasi:cli/command@0.2.x\`. Use TinyGo 0.45, or remove \`experimental.tinygo\`.`,
+    );
+  }
+  const tinygoWit = target["wit-package"].replace("{root}", root);
+  const key = createHash("sha256").update(`${sdkDir}\0${tinygoWit}\0${version}`).digest("hex");
+  const dir = path.join(cacheDir, "go", "tinygo-wit", key.slice(0, 16));
+  await writeCacheDirectory(dir, async (staging) => {
+    await copyModule(path.join(sdkDir, "wit"), staging);
+    const deps = path.join(staging, "deps");
+    for (const name of await readdir(path.join(tinygoWit, "deps"))) {
+      if (!existsSync(path.join(deps, name))) {
+        await copyModule(path.join(tinygoWit, "deps", name), path.join(deps, name));
+      }
+    }
+    const sdkWorld = await readFile(path.join(staging, "world.wit"), "utf8");
+    const pkg = /^package\s+([^;]+);/m.exec(sdkWorld)?.[1];
+    if (pkg === undefined) {
+      throw new PolyrouteError(
+        "BUILD_FAILED",
+        `polyroute couldn't read the WIT package name in \`${path.join(sdkDir, "wit", "world.wit")}\`.`,
+      );
+    }
+    await writeFile(
+      path.join(staging, `${TINYGO_WORLD}.wit`),
+      [
+        `package ${pkg};`,
+        "",
+        `world ${TINYGO_WORLD} {`,
+        "  include wasip2;",
+        `  include wasi:cli/imports@${version};`,
+        `  import wasi:cli/exit@${version};`,
+        "}",
+        "",
+      ].join("\n"),
+    );
+  });
+  return dir;
 }
 
 /** The next step for componentize-go failures whose own output doesn't say how to fix them. */

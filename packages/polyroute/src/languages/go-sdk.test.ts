@@ -23,6 +23,7 @@ import {
   preparePatchedGoSdk,
   respondOnReturn,
   rewriteGoRuntime,
+  rewriteGoRuntimeForTinyGo,
   rewriteGoSdk,
   skipInformational,
   sniffContentType,
@@ -186,6 +187,14 @@ describe("the pinned SDK", () => {
     );
     expect(download.exitCode, download.stderr).toBe(0);
     moduleDir = (JSON.parse(download.stdout) as { Dir: string }).Dir;
+    // The patch replaces the runtime module too, and `go list -m` reports no
+    // directory for a module that isn't in the module cache yet.
+    const runtime = await runTool(
+      "go",
+      ["mod", "download", `${GO_SDK_RUNTIME_MODULE}@${GO_SDK_RUNTIME_VERSION}`],
+      { cwd: echoDir, missing },
+    );
+    expect(runtime.exitCode, runtime.stderr).toBe(0);
   });
 
   afterAll(async () => {
@@ -412,7 +421,8 @@ describe("the pinned SDK", () => {
       missing,
       goflags: "-modcacherw",
     });
-    expect(patch.patched).toBe(true);
+    // Compared as an object so a failure prints the reason.
+    expect(patch).toMatchObject({ patched: true });
     if (!patch.patched) return;
     const match = /^-modcacherw -modfile=(\S+\.mod)$/.exec(patch.env.GOFLAGS);
     expect(match).not.toBeNull();
@@ -525,6 +535,32 @@ describe("the pinned runtime module", () => {
     expect(await preparePatchedGoRuntime(copy, path.join(workDir, "changed-cache"))).toEqual({
       reason: "the runtime module isn't the one polyroute knows",
     });
+  });
+
+  it("leaves cabi_realloc to TinyGo's runtime in a TinyGo build, and keeps the held buffers", async () => {
+    const { files, reason } = await rewriteGoRuntimeForTinyGo(moduleDir);
+    expect(reason).toBeUndefined();
+    const source = files.get("wit/runtime/runtime.go")!;
+    expect(source).not.toContain("//go:wasmexport cabi_realloc");
+    expect(source).not.toContain("//go:linkname");
+    expect(source).toContain("func AllocateHeld(size, align uintptr) unsafe.Pointer {");
+    expect(source).toContain("func LeaveImport() {");
+    expect(source.endsWith("func Unpin() {}\n")).toBe(true);
+  });
+
+  it("keeps the Go and TinyGo copies apart", async () => {
+    const cacheDir = path.join(workDir, "compilers");
+    const go = await preparePatchedGoRuntime(moduleDir, cacheDir, "go");
+    const tinygo = await preparePatchedGoRuntime(moduleDir, cacheDir, "tinygo");
+    const goDir = (go as { dir: string }).dir;
+    const tinygoDir = (tinygo as { dir: string }).dir;
+    expect(goDir).not.toBe(tinygoDir);
+    expect(await readFile(path.join(goDir, "wit/runtime/runtime.go"), "utf8")).toContain(
+      "//go:wasmexport cabi_realloc",
+    );
+    expect(await readFile(path.join(tinygoDir, "wit/runtime/runtime.go"), "utf8")).not.toContain(
+      "//go:wasmexport cabi_realloc",
+    );
   });
 
   it("writes one patched copy and reuses it", async () => {
