@@ -251,6 +251,14 @@ describe("experimental.workers options", () => {
       { routes: ["C:\\app\\api\\primes\\route.rs"] },
       "`experimental.workers.routes` must list route files",
     ],
+    [
+      { routes: ["C:app\\api\\primes\\route.rs"] },
+      "`experimental.workers.routes` must list route files",
+    ],
+    [
+      { routes: ["\\\\server\\share\\app\\api\\primes\\route.rs"] },
+      "`experimental.workers.routes` must list route files",
+    ],
     ["yes", '`experimental.workers` must be `true` or an object, but it\'s "yes".'],
   ])("rejects %j", (workers, message) => {
     expect(() => polyroute({ experimental: { workers: workers as never } })).toThrow(

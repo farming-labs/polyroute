@@ -132,9 +132,9 @@ function resolveWorkerOptions(
       ? routes.filter(
           (route) =>
             typeof route !== "string" ||
-            // A route's label is relative to `root`, so an absolute path never matches one.
-            path.isAbsolute(route) ||
-            path.win32.isAbsolute(route) ||
+            // A route's label is relative to `root`, so a path with a root never
+            // matches one: POSIX or Windows absolute, drive-relative (`C:app`), or UNC.
+            path.win32.parse(route).root !== "" ||
             findLanguage(route) === undefined,
         )
       : [routes];
