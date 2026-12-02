@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,9 +32,20 @@ export async function buildServerEntry(
     build: { ssr: entry, outDir, emptyOutDir: true, minify: false },
   });
   const outputs = (Array.isArray(result) ? result : [result]) as Rolldown.RolldownOutput[];
+  // Emitted chunks, such as worker routes' chunks, are entries too. Vite
+  // reports native real paths: macOS's temporary directory is a symlink, and
+  // Windows' can be an 8.3 short path that only the native call expands.
+  const entryFile = realpathSync.native(path.resolve(root, entry));
   const chunk = outputs
     .flatMap((output) => output.output)
-    .find((item): item is Rolldown.OutputChunk => item.type === "chunk" && item.isEntry);
+    .find(
+      (item): item is Rolldown.OutputChunk =>
+        item.type === "chunk" &&
+        item.isEntry &&
+        item.facadeModuleId !== null &&
+        !item.facadeModuleId.startsWith("\0") &&
+        realpathSync.native(item.facadeModuleId) === entryFile,
+    );
   if (chunk === undefined) throw new Error(`The build of ${entry} produced no entry chunk.`);
   const file = path.join(outDir, chunk.fileName);
   return { file, code: await readFile(file, "utf8") };

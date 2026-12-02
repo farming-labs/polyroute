@@ -2,6 +2,8 @@
 // Builds the example app, starts the production output with plain `node`, and
 // checks every route over real HTTP. With `--packed`, the example is copied out
 // of the workspace and installed from a packed tarball, the way users get it.
+// With `--workers`, every Rust, Go, and Python route runs on worker threads;
+// TypeScript routes stay on the main thread.
 
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -20,6 +22,13 @@ const runtime = runtimeIndex === -1 ? "jco" : process.argv[runtimeIndex + 1];
 if (runtime !== "jco" && runtime !== "wasmtime") {
   throw new Error('`--runtime` must be "jco" or "wasmtime".');
 }
+const workers = process.argv.includes("--workers");
+if (workers && runtime === "wasmtime") {
+  throw new Error(
+    "`--workers` runs routes with jco, so it can't be combined with `--runtime wasmtime`.",
+  );
+}
+const mode = workers ? "workers" : runtime;
 
 function run(command, args, cwd) {
   console.log(`$ ${command} ${args.join(" ")}  (in ${path.relative(repo, cwd) || "."})`);
@@ -35,7 +44,7 @@ function run(command, args, cwd) {
 
 async function prepareWorkspaceApp() {
   run("pnpm", ["--filter", "@farming-labs/polyroute", "build"], repo);
-  run("pnpm", ["--filter", "polyroute-example-polyglot", "build", "--mode", runtime], repo);
+  run("pnpm", ["--filter", "polyroute-example-polyglot", "build", "--mode", mode], repo);
   return { appDir: exampleDir, cleanup: async () => {} };
 }
 
@@ -105,8 +114,27 @@ async function preparePackedApp() {
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
   run("npm", ["install", "--no-audit", "--no-fund"], appDir);
-  run("npx", ["vite", "build", "--mode", runtime], appDir);
+  run("npx", ["vite", "build", "--mode", mode], appDir);
   return { appDir, cleanup: () => rm(workDir, { recursive: true, force: true }) };
+}
+
+/**
+ * Fails unless the build wrote a worker chunk for every route polyroute
+ * builds, so a build that ignored `experimental.workers` can't pass the HTTP
+ * checks on the main thread.
+ */
+async function checkWorkerDeployment(appDir) {
+  const routes = (await readdir(path.join(appDir, "app"), { recursive: true })).filter((file) =>
+    /(^|[\\/])route\.(rs|go|py)$/.test(file),
+  );
+  const chunks = (await readdir(path.join(appDir, "dist"), { recursive: true })).filter((file) =>
+    /(^|[\\/])polyroute-worker-[^\\/]+\.js$/.test(file),
+  );
+  if (routes.length === 0 || chunks.length !== routes.length) {
+    throw new Error(
+      `The workers build must write one worker chunk per route polyroute builds: found ${chunks.length} for ${routes.length} routes.`,
+    );
+  }
 }
 
 async function checkNativeDeployment(appDir) {
@@ -228,13 +256,12 @@ const checks = [
 ];
 
 const { appDir, cleanup } = packed ? await preparePackedApp() : await prepareWorkspaceApp();
-if (runtime === "wasmtime") {
-  try {
-    await checkNativeDeployment(appDir);
-  } catch (error) {
-    await cleanup();
-    throw error;
-  }
+try {
+  if (runtime === "wasmtime") await checkNativeDeployment(appDir);
+  if (workers) await checkWorkerDeployment(appDir);
+} catch (error) {
+  await cleanup();
+  throw error;
 }
 const { child, ready } = startServer(appDir);
 let failures = 0;
@@ -269,5 +296,5 @@ if (failures > 0) {
   process.exit(1);
 }
 console.log(
-  `All ${checks.length} checks passed (${runtime}, ${packed ? "packed tarball" : "workspace"}).`,
+  `All ${checks.length} checks passed (${runtime}${workers ? ", Rust, Go, and Python on worker threads" : ""}, ${packed ? "packed tarball" : "workspace"}).`,
 );

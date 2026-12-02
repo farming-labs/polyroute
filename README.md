@@ -364,6 +364,24 @@ Throughput is mixed. In process, a request cost less CPU in wasmtime for every l
 
 The deploy is bigger: the example's `dist` is 59 MB with wasmtime against 27 MB with jco. Python's machine code is 32 MB, Go's 14 MB, each Rust route's 0.7 MB, and the addon 14 MB.
 
+## Worker threads (experimental)
+
+A route's WebAssembly runs on the server's main thread, so while a route computes, every other request waits, TypeScript routes included. With `experimental.workers`, `vite build` moves the routes you list onto worker threads:
+
+```ts
+polyroute({ experimental: { workers: { routes: ["app/api/primes/route.rs"] } } });
+```
+
+- **List the routes that compute.** A route that does little work gets slower, since each request costs a message to a thread and back. `workers: true` moves every route.
+- **Paths are relative to Vite's `root`.** A build fails with `INVALID_OPTIONS` when a listed file doesn't exist, so a typo can't silently leave a route on the main thread.
+- **Each route gets its own pool.** `threads` sets the pool size; it defaults to one less than the server's `os.availableParallelism()`, and at least 1. Threads start as a route's requests need them, or all at once with [`prepare()`](#starting-a-route-before-its-first-request), and `close()` stops them.
+- **[Instances](#instances) work per thread.** Global state lasts across the requests one thread serves, not across threads, and memory grows with the thread count. An outbound route's limit of 32 concurrent requests applies per thread. A trap throws `ROUTE_TRAPPED` and replaces that thread's instance, as on the main thread.
+- **A thread that exits fails the requests it was serving** with `ROUTE_WORKER_FAILED` and leaves the pool. A replacement starts when a request arrives while every remaining thread is busy.
+- **The build writes one more chunk per worker route**, `polyroute-worker-<hash>.js`, with that route's core modules in a `polyroute/` folder beside it. Deploy the whole output, as with any route.
+- **Dev serves routes on the main thread.** Only `vite build` uses workers, and it can't be combined with `experimental.runtime: "wasmtime"` yet.
+
+On an Apple M1 with Node 24.21.0, a Farm.js production server took 10 connections counting primes below 100,000 in Rust while a probe called a TypeScript route every 5 ms. With the Rust route on the main thread, the TypeScript route answered at 24 to 72 ms p50. With the Rust route on two worker threads, it answered at 1.4 to 2.9 ms. The Rust route's own throughput didn't reliably change: it served 192 to 257 requests per second on workers and 123 to 337 on the main thread. Ranges are four interleaved rounds with other processes holding the load average at 9 to 13. More threads serve more requests only while cores are idle. [docs/benchmarks/2026-12-01-route-performance-round.md](docs/benchmarks/2026-12-01-route-performance-round.md) has the method and the throughput runs. [ADR 0053](docs/decisions/0053-run-routes-on-worker-threads.md) records the design.
+
 ## How it works
 
 1. The language's toolchain compiles the route to a WebAssembly component:
@@ -428,6 +446,7 @@ Every error polyroute throws is a `PolyrouteError` with a stable `code`:
 | `ROUTE_NO_RESPONSE`          | The route returned without responding                                   |
 | `ROUTE_ERROR`                | The route responded with a `wasi:http` error code                       |
 | `ROUTE_INVALID_RESPONSE`     | The response can't be sent, for example an unfinished body              |
+| `ROUTE_WORKER_FAILED`        | A route's worker thread exited or failed to start, or the route closed  |
 
 A trapped request throws from `fetch`, so your framework's error handling decides what the client sees.
 
@@ -489,7 +508,7 @@ So use polyroute when you want to write a route in another language and deploy i
 - Rust routes build with wstd 0.5, Go routes with componentize-go 0.5.3 and go-wasi 0.1.2, and Python routes with componentize-py 0.25.
 - Python routes can import the standard library and modules next to the route. Third-party packages are untested; componentize-py picks up the active virtual environment's `site-packages`, so build in a clean one.
 - Request and response bodies are buffered in memory. Streaming isn't supported yet.
-- A route that sleeps blocks the Node event loop while it sleeps, unless it [sends requests](#outbound-requests), which makes its timers suspend it instead.
+- A route that sleeps blocks the Node event loop while it sleeps, unless it [sends requests](#outbound-requests), which makes its timers suspend it instead, or runs on [worker threads](#worker-threads-experimental).
 - Core modules deploy as files next to the server: about 19 MB for a Python route, 7 MB for a Go route, and 250 KB for a Rust route. A deploy that copies `server.js` without its `polyroute/` folder fails with `ROUTE_INSTANTIATION_FAILED` on each route's first request.
 - Each route bundles its own copy of jco's glue code, about 400 KB before compression.
 - `experimental.runtime: "wasmtime"` builds for the building machine only and has only been measured on macOS arm64. Its earlier measurements predate outbound support.
