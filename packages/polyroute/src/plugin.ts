@@ -72,8 +72,9 @@ export interface ExperimentalOptions {
    */
   workers?: boolean | WorkerOptions;
   /**
-   * Builds Go routes with TinyGo instead of Go. A TinyGo route's component is
-   * about a quarter the size, and its first request is about twice as fast.
+   * Builds Go routes with TinyGo instead of Go. For the polyglot example's Go
+   * route, measured in process on one machine, the core modules were about a
+   * quarter the size and the first request about twice as fast.
    * Needs TinyGo 0.45 or later on PATH. TinyGo's standard library and
    * reflection support are narrower than Go's, so some packages don't build.
    * Applies to `vite build`; dev builds with Go.

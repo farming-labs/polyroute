@@ -384,7 +384,7 @@ On an Apple M1 with Node 24.21.0, a Farm.js production server took 10 connection
 
 ## TinyGo (experimental)
 
-With `experimental.tinygo`, `vite build` compiles Go routes with [TinyGo](https://tinygo.org) instead of Go. The route's source, its `go.mod`, and polyroute's patched SDK stay the same:
+With `experimental.tinygo`, `vite build` compiles Go routes with [TinyGo](https://tinygo.org) instead of Go. The route's source and its `go.mod` stay the same. The build uses polyroute's patched SDK, with its own copy of the patched runtime module that leaves `cabi_realloc` to TinyGo's runtime:
 
 ```ts
 polyroute({ experimental: { tinygo: { scheduler: "none" } } });
@@ -529,7 +529,7 @@ So use polyroute when you want to write a route in another language and deploy i
 
 ## Limits
 
-- Rust routes build with wstd 0.5, Go routes with componentize-go 0.5.3 and go-wasi 0.1.2 (or TinyGo 0.45 with [`experimental.tinygo`](#tinygo-experimental)), and Python routes with componentize-py 0.25.
+- Rust routes build with wstd 0.5, Go routes with componentize-go 0.5.3 and go-wasi `v0.1.3-0.20261119173204-d97e27847973` (or TinyGo 0.45 with [`experimental.tinygo`](#tinygo-experimental)), and Python routes with componentize-py 0.25.
 - Python routes can import the standard library and modules next to the route. Third-party packages are untested; componentize-py picks up the active virtual environment's `site-packages`, so build in a clean one.
 - Request and response bodies are buffered in memory. Streaming isn't supported yet.
 - A route that sleeps blocks the Node event loop while it sleeps, unless it [sends requests](#outbound-requests), which makes its timers suspend it instead, or runs on [worker threads](#worker-threads-experimental).

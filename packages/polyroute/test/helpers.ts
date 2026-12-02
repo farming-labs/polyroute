@@ -81,5 +81,5 @@ export async function coreModules(serverDir: string): Promise<Map<string, Buffer
 // `wasi_snapshot_preview1` adapter, so its core modules name it. TinyGo
 // targets WASIp2 directly.
 export function builtWithTinyGo(modules: Buffer[]): boolean {
-  return !modules.some((module) => module.includes("wasi_snapshot_preview1"));
+  return modules.length > 0 && !modules.some((module) => module.includes("wasi_snapshot_preview1"));
 }
