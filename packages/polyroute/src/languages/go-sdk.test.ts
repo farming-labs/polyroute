@@ -187,6 +187,14 @@ describe("the pinned SDK", () => {
     );
     expect(download.exitCode, download.stderr).toBe(0);
     moduleDir = (JSON.parse(download.stdout) as { Dir: string }).Dir;
+    // The patch replaces the runtime module too, and `go list -m` reports no
+    // directory for a module that isn't in the module cache yet.
+    const runtime = await runTool(
+      "go",
+      ["mod", "download", `${GO_SDK_RUNTIME_MODULE}@${GO_SDK_RUNTIME_VERSION}`],
+      { cwd: echoDir, missing },
+    );
+    expect(runtime.exitCode, runtime.stderr).toBe(0);
   });
 
   afterAll(async () => {
@@ -413,7 +421,8 @@ describe("the pinned SDK", () => {
       missing,
       goflags: "-modcacherw",
     });
-    expect(patch.patched).toBe(true);
+    // Compared as an object so a failure prints the reason.
+    expect(patch).toMatchObject({ patched: true });
     if (!patch.patched) return;
     const match = /^-modcacherw -modfile=(\S+\.mod)$/.exec(patch.env.GOFLAGS);
     expect(match).not.toBeNull();
