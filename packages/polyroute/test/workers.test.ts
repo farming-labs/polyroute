@@ -59,12 +59,22 @@ describe("worker routes in a production build", () => {
 
   it("imports nothing but node: builtins and its own chunks", async () => {
     const files = await readdir(path.dirname(built.file), { recursive: true });
+    const specifiers: string[] = [];
     for (const file of files.filter((name) => name.endsWith(".js"))) {
       const code = await readFile(path.join(path.dirname(built.file), file), "utf8");
-      for (const [, specifier] of code.matchAll(/^import .* from "([^"]+)";?$/gm)) {
-        expect(specifier).toMatch(/^(node:|\.\.?\/)/);
+      // Static imports and re-exports, on one line or several, side-effect
+      // imports, and dynamic `import()`, with either quote. Anchored to a
+      // statement, since jco's glue mentions imports in its error messages.
+      for (const pattern of [
+        /^\s*(?:import|export)\b[^;]*?\bfrom\s*(["'])([^"'\n]+)\1/gm,
+        /^\s*import\s*(["'])([^"'\n]+)\1/gm,
+        /\bimport\s*\(\s*(["'])([^"'\n]+)\1\s*\)/g,
+      ]) {
+        for (const [, , specifier] of code.matchAll(pattern)) specifiers.push(specifier!);
       }
     }
+    expect(specifiers.length).toBeGreaterThan(0);
+    for (const specifier of specifiers) expect(specifier).toMatch(/^(node:|\.\.?\/)/);
   });
 
   it("spreads concurrent requests over its threads, each with its own instance", async () => {
@@ -144,7 +154,7 @@ describe("worker routes in a production build", () => {
     expect(await count(routes.counter)).toBe(1);
   });
 
-  it("starts every thread on prepare and serves requests after it", async () => {
+  it("serves requests after prepare", async () => {
     await routes.echo.prepare();
     const response = await routes.echo.fetch(new Request("http://localhost/prepared"));
     expect(await response.text()).toContain("path=/prepared\n");
@@ -243,7 +253,20 @@ describe("experimental.workers options", () => {
     );
   });
 
-  it("fails a build that loads routes but none at a listed path", async () => {
+  it("builds when a listed route exists but this build doesn't load it", async () => {
+    // Another build environment may load it, as a framework's might.
+    const dir = await mkdtemp(path.join(tmpdir(), "polyroute-workers-unloaded-"));
+    try {
+      const entry = await buildServerEntry("workers-entry.ts", dir, fixturesDir, {
+        experimental: { workers: { routes: ["echo/route.rs", "outbound/route.rs"] } },
+      });
+      expect(entry.code).toContain("createWorkerPool({");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails a build that lists a route file that doesn't exist", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "polyroute-workers-missing-"));
     try {
       await expect(
@@ -251,7 +274,7 @@ describe("experimental.workers options", () => {
           experimental: { workers: { routes: ["app/api/echo/route.rs"] } },
         }),
       ).rejects.toThrow(
-        "`experimental.workers.routes` lists `app/api/echo/route.rs`, but this build loaded no route at that path.",
+        "`experimental.workers.routes` lists `app/api/echo/route.rs`, but there's no such file under Vite's `root`",
       );
     } finally {
       await rm(dir, { recursive: true, force: true });

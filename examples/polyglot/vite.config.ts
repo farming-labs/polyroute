@@ -8,7 +8,8 @@ export default defineConfig(({ mode }) => ({
       outbound: { allow: ["127.0.0.1", "localhost"] },
       experimental: {
         runtime: mode === "wasmtime" ? "wasmtime" : "jco",
-        // `--mode workers` runs every route on worker threads.
+        // `--mode workers` runs every Rust, Go, and Python route on worker
+        // threads. TypeScript routes stay on the main thread.
         workers: mode === "workers",
       },
     }),

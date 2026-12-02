@@ -41,6 +41,6 @@ pnpm --filter polyroute-example-polyglot start
 
 `src/app.ts` is the router, `src/server.ts` the production entry, and `dev.js` the dev server. The Go route has its own `go.mod`, because componentize-go builds from the module root.
 
-To run every route on worker threads (`experimental.workers`), build with `pnpm build --mode workers`. The root `pnpm smoke --workers` and `pnpm smoke:packed --workers` commands check that build.
+To run every Rust, Go, and Python route on worker threads (`experimental.workers`), build from the repository root with `pnpm --filter polyroute-example-polyglot build --mode workers`. TypeScript routes stay on the main thread. The root `pnpm smoke --workers` and `pnpm smoke:packed --workers` commands check that build.
 
 For the experimental native runtime, build the addon from the repository root with `pnpm --filter @farming-labs/polyroute-wasmtime build`, then build this example with `pnpm build --mode wasmtime`. It uses the same routes and outbound allowlist. Run the root `pnpm smoke --runtime wasmtime` and `pnpm smoke:packed --runtime wasmtime` commands to check both package layouts.

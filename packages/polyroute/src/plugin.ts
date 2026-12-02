@@ -57,7 +57,8 @@ export interface ExperimentalOptions {
    * Runs routes on worker threads, so their WebAssembly doesn't block the
    * server's main thread, and a route can serve requests on several CPU cores
    * at once. Each worker route gets its own pool of threads, and each thread
-   * its own instances of the route.
+   * its own instances of the route, so a route's instance limit, such as an
+   * outbound route's 32 concurrent requests, applies per thread.
    *
    * Worth it for a route that computes for milliseconds. A route that does
    * little work gets slower: each request costs a message to a thread and
@@ -75,8 +76,8 @@ export interface ExperimentalOptions {
 export interface WorkerOptions {
   /**
    * Route files that run on worker threads, relative to Vite's `root`, such as
-   * `"app/api/primes/route.rs"`. Defaults to every route. A build fails when it
-   * loads routes but none of them is a listed file.
+   * `"app/api/primes/route.rs"`. Defaults to every route. A build fails when a
+   * listed file doesn't exist.
    */
   routes?: string[];
   /**
@@ -371,10 +372,8 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
   const { instances, outbound, runtime, workers } = resolveOptions(options);
   let config: ResolvedConfig;
   const bindings = new Map<string, string>();
-  // Worker entry modules by ID, and the routes each build environment loaded,
-  // so a build can tell when `experimental.workers.routes` names none of them.
+  // Worker entry modules by ID.
   const workerEntries = new Map<string, string>();
-  const loadedRoutes = new Map<string, Set<string>>();
   // Route modules a build loads, by module ID, so their core modules can be
   // written next to whichever chunk each one ends up in.
   const builtRoutes = new Map<string, TranspiledRoute | PrecompiledRoute>();
@@ -394,6 +393,19 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
         config.logger.info(
           "polyroute: `experimental.workers` applies to `vite build`. Dev serves routes on the main thread.",
         );
+      }
+      // Checked against the files rather than the routes a build loads, since
+      // each build environment loads only its own routes.
+      if (workers?.routes !== undefined && config.command === "build") {
+        const missing = [...workers.routes].filter(
+          (route) => !existsSync(path.resolve(config.root, route)),
+        );
+        if (missing.length > 0) {
+          throw new PolyrouteError(
+            "INVALID_OPTIONS",
+            `\`experimental.workers.routes\` lists ${missing.map((route) => `\`${route}\``).join(", ")}, but there's no such file under Vite's \`root\`, ${config.root}. List paths relative to it.`,
+          );
+        }
       }
     },
 
@@ -492,11 +504,6 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
           );
         }
         const coreModuleFiles = config.command === "build";
-        if (coreModuleFiles && workers?.routes !== undefined) {
-          const loaded = loadedRoutes.get(this.environment.name) ?? new Set<string>();
-          loaded.add(label);
-          loadedRoutes.set(this.environment.name, loaded);
-        }
         if (
           coreModuleFiles &&
           workers !== undefined &&
@@ -534,11 +541,6 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
       },
     },
 
-    buildStart() {
-      // A watch-mode rebuild starts its list of loaded routes over.
-      loadedRoutes.delete(this.environment.name);
-    },
-
     renderChunk(code, chunk) {
       if (!code.includes("polyroute-worker-file:")) return null;
       const dir = path.posix.dirname(chunk.fileName);
@@ -546,19 +548,6 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
         const relative = path.posix.relative(dir, this.getFileName(reference));
         return `${quote}${relative.startsWith("../") ? relative : `./${relative}`}${quote}`;
       });
-    },
-
-    buildEnd(error) {
-      if (error !== undefined || workers?.routes === undefined) return;
-      const loaded = loadedRoutes.get(this.environment.name);
-      if (loaded === undefined) return;
-      const missing = [...workers.routes].filter((route) => !loaded.has(route));
-      if (missing.length > 0) {
-        throw new PolyrouteError(
-          "INVALID_OPTIONS",
-          `\`experimental.workers.routes\` lists ${missing.map((route) => `\`${route}\``).join(", ")}, but this build loaded no route at that path. It loaded ${[...loaded].map((route) => `\`${route}\``).join(", ")}. List paths relative to Vite's \`root\`.`,
-        );
-      }
     },
 
     generateBundle: {
