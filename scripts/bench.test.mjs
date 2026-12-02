@@ -155,3 +155,69 @@ test("an unknown route is rejected even when another selected route exists", asy
     return true;
   });
 });
+
+test("mixed load reports a light route's latency beside a heavy route's throughput", async () => {
+  const heavy = "TypeScript (primes to 10,000)";
+  const { stdout, stderr } = await run(
+    "--mixed",
+    "--heavy",
+    heavy,
+    "--light",
+    "TypeScript",
+    "--baseline",
+    server,
+  );
+  const report = JSON.parse(stdout);
+  assert.equal(report.mode, "mixed");
+  assert.equal(report.samplesDiscarded, 0);
+  assert.equal(report.settings.heavy, heavy);
+  assert.equal(report.settings.light, "TypeScript");
+  assert.equal(report.settings.lightGapMs, 5);
+  assert.deepEqual(
+    report.results.map((result) => result.build),
+    ["baseline", "current"],
+  );
+  for (const result of report.results) {
+    assert.equal(result.errors, 0);
+    assert.equal(result.rounds.length, 2);
+    for (const run of result.rounds) {
+      assert.ok(run.light.requests > 0);
+      assert.ok(run.heavy.requests > 0);
+      assert.ok(run.light.p95Ms >= run.light.p50Ms);
+    }
+    assert.ok(result.lightP50Ms.min <= result.lightP50Ms.median);
+    assert.ok(result.lightP50Ms.median <= result.lightP50Ms.max);
+    assert.ok(result.heavyRps.median > 0);
+  }
+  // Rounds alternate which build goes first.
+  const order = stderr
+    .split("\n")
+    .filter((line) => line.startsWith("round "))
+    .map((line) => line.split(/\s+/)[2]);
+  assert.deepEqual(order, ["baseline", "current", "current", "baseline"]);
+});
+
+test("a mixed run fails instead of measuring a route that answers the wrong body", async () => {
+  await assert.rejects(run("--mixed", "--heavy", "Go"), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /current: Go didn't answer 200 with the expected body/);
+    assert.equal(error.stdout, "");
+    return true;
+  });
+});
+
+test("mixed-load usage errors name the flag", async () => {
+  const cases = [
+    [["--mixed", "--heavy", "typo"], /Unknown `--heavy`: typo/],
+    [["--mixed", "--light", "typo"], /Unknown `--light`: typo/],
+    [["--mixed", "--cold"], /`--mixed` and `--cold` measure different things/],
+    [["--mixed", "--route", "TypeScript"], /`--route` doesn't apply to `--mixed`/],
+  ];
+  for (const [args, message] of cases) {
+    await assert.rejects(run(...args), (error) => {
+      assert.equal(error.code, 2);
+      assert.match(error.stderr, message);
+      return true;
+    });
+  }
+});

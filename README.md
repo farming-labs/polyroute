@@ -480,6 +480,8 @@ A `ROUTE_ERROR` message names the code as `wasi:http` spells it, with the route'
 
 For language comparisons, use `node scripts/bench.mjs --matched`. It pairs the Rust prime and relay routes, Go slug route, and Python statistics route with TypeScript implementations of the same workloads. Every paired response must match the same expected bytes. The greeting is a server overhead reference, not a substitute for these workload baselines.
 
+For [worker threads](#worker-threads-experimental), `node scripts/bench.mjs --mixed --baseline <file>` keeps every connection on primes to 100,000 while one more loop calls the light TypeScript route, and reports that route's latency beside the heavy route's throughput. `--heavy` and `--light` pick other routes.
+
 The [Farm production probe](probes/farm/README.md) packages one Rust route for a Farm Node server and a direct WASI HTTP host. Its [latency measurements](docs/benchmarks/2026-11-26-farm-route-output.md) include matched TypeScript, a repeated baseline, light and CPU-heavy requests, and local process starts.
 
 Use the same production app, inputs, machine, and connection count for each runtime. For example, after building both runtimes:
