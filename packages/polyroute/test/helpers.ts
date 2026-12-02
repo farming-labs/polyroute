@@ -33,8 +33,9 @@ export async function buildServerEntry(
   });
   const outputs = (Array.isArray(result) ? result : [result]) as Rolldown.RolldownOutput[];
   // Emitted chunks, such as worker routes' chunks, are entries too. Vite
-  // reports real paths, and macOS's temporary directory is a symlink.
-  const entryFile = realpathSync(path.resolve(root, entry));
+  // reports native real paths: macOS's temporary directory is a symlink, and
+  // Windows' can be an 8.3 short path that only the native call expands.
+  const entryFile = realpathSync.native(path.resolve(root, entry));
   const chunk = outputs
     .flatMap((output) => output.output)
     .find(
@@ -43,7 +44,7 @@ export async function buildServerEntry(
         item.isEntry &&
         item.facadeModuleId !== null &&
         !item.facadeModuleId.startsWith("\0") &&
-        realpathSync(item.facadeModuleId) === entryFile,
+        realpathSync.native(item.facadeModuleId) === entryFile,
     );
   if (chunk === undefined) throw new Error(`The build of ${entry} produced no entry chunk.`);
   const file = path.join(outDir, chunk.fileName);
