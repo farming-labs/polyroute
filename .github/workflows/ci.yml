@@ -42,6 +42,15 @@ jobs:
         with:
           go-version: "1.27.x"
           cache-dependency-path: "**/go.sum"
+      # `experimental.tinygo`'s tests build Go fixtures with TinyGo, whose
+      # `wasip2` target runs binaryen's `wasm-opt` and `wasm-tools`.
+      - uses: acifani/setup-tinygo@dd8a7075d951a7595b2ef2123ed0ab1af0c13e56 # v3.0.0
+        with:
+          tinygo-version: "0.45.0"
+          binaryen-version: "133"
+      - uses: bytecodealliance/actions/wasm-tools/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1.1.3
+        with:
+          version: "1.263.0"
       # The same steps as "Go on Windows" in the README: componentize-go's
       # wrapper can't download its own Windows binary.
       - name: Install componentize-go's Windows binary

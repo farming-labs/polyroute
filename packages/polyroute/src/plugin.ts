@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Plugin, ResolvedConfig } from "vite";
 import { PolyrouteError } from "./errors.js";
 import { LANGUAGES, findLanguage } from "./languages/index.js";
-import type { Language } from "./languages/types.js";
+import type { Language, TinyGoBuild } from "./languages/types.js";
 import { INSTANCE_MODES, type InstanceMode } from "./runtime/index.js";
 import { createOutboundPolicy, type OutboundOptions } from "./runtime/outbound.js";
 import { transpileRoute, type TranspiledRoute } from "./transpile.js";
@@ -71,6 +71,29 @@ export interface ExperimentalOptions {
    * polyroute({ experimental: { workers: { routes: ["app/api/primes/route.rs"] } } })
    */
   workers?: boolean | WorkerOptions;
+  /**
+   * Builds Go routes with TinyGo instead of Go. A TinyGo route's component is
+   * about a quarter the size, and its first request is about twice as fast.
+   * Needs TinyGo 0.45 or later on PATH. TinyGo's standard library and
+   * reflection support are narrower than Go's, so some packages don't build.
+   * Applies to `vite build`; dev builds with Go.
+   *
+   * - `true`: TinyGo's default scheduler, which runs goroutines.
+   * - `{ scheduler: "none" }`: see {@link TinyGoOptions}.
+   *
+   * @example
+   * polyroute({ experimental: { tinygo: { scheduler: "none" } } })
+   */
+  tinygo?: boolean | TinyGoOptions;
+}
+
+export interface TinyGoOptions {
+  /**
+   * TinyGo's `-scheduler`. Defaults to `"asyncify"`, which runs goroutines.
+   * `"none"` makes each request cheaper, but a route that starts a goroutine,
+   * or uses a package that does, fails to build.
+   */
+  scheduler?: "asyncify" | "none";
 }
 
 export interface WorkerOptions {
@@ -98,6 +121,7 @@ interface ResolvedPolyrouteOptions {
   outbound: OutboundOptions | undefined;
   runtime: Runtime;
   workers: ResolvedWorkerOptions | undefined;
+  tinygo: TinyGoBuild | undefined;
 }
 
 function resolveWorkerOptions(
@@ -182,7 +206,37 @@ function resolveOptions(options: PolyrouteOptions): ResolvedPolyrouteOptions {
     );
   }
   const workers = resolveWorkerOptions(experimental.workers, runtime);
-  return { instances, outbound, runtime, workers };
+  const tinygo = resolveTinyGoOptions(experimental.tinygo, runtime);
+  return { instances, outbound, runtime, workers, tinygo };
+}
+
+const TINYGO_SCHEDULERS = ["asyncify", "none"] as const;
+
+function resolveTinyGoOptions(
+  tinygo: ExperimentalOptions["tinygo"],
+  runtime: Runtime,
+): TinyGoBuild | undefined {
+  if (tinygo === undefined || tinygo === false) return undefined;
+  if (tinygo !== true && (typeof tinygo !== "object" || tinygo === null || Array.isArray(tinygo))) {
+    throw new PolyrouteError(
+      "INVALID_OPTIONS",
+      `\`experimental.tinygo\` must be \`true\` or an object, but it's ${JSON.stringify(tinygo)}.`,
+    );
+  }
+  if (runtime === "wasmtime") {
+    throw new PolyrouteError(
+      "INVALID_OPTIONS",
+      '`experimental.tinygo` hasn\'t been checked with `experimental.runtime: "wasmtime"` yet. Remove one of them.',
+    );
+  }
+  const { scheduler = "asyncify" } = tinygo === true ? {} : tinygo;
+  if (!TINYGO_SCHEDULERS.includes(scheduler)) {
+    throw new PolyrouteError(
+      "INVALID_OPTIONS",
+      `\`experimental.tinygo.scheduler\` must be ${TINYGO_SCHEDULERS.map((name) => `"${name}"`).join(" or ")}, but it's ${JSON.stringify(scheduler)}.`,
+    );
+  }
+  return { scheduler };
 }
 
 const RUNTIME_ID = "@farming-labs/polyroute/runtime";
@@ -376,7 +430,7 @@ export function createWasmtimeRouteModule(
  * web-standard fetch handler.
  */
 export function polyroute(options: PolyrouteOptions = {}): Plugin {
-  const { instances, outbound, runtime, workers } = resolveOptions(options);
+  const { instances, outbound, runtime, workers, tinygo } = resolveOptions(options);
   let config: ResolvedConfig;
   const bindings = new Map<string, string>();
   // Worker entry modules by ID.
@@ -415,6 +469,11 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
             `\`experimental.workers.routes\` lists ${missing.map((route) => `\`${route}\``).join(", ")}, but there's no such file under Vite's \`root\`, ${config.root}. List paths relative to it.`,
           );
         }
+      }
+      if (tinygo !== undefined && config.command === "serve") {
+        config.logger.info(
+          "polyroute: `experimental.tinygo` applies to `vite build`. Dev builds Go routes with Go.",
+        );
       }
     },
 
@@ -481,6 +540,7 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
           label,
           cacheDir,
           runtime: buildRuntime,
+          tinygo: config.command === "build" ? tinygo : undefined,
         });
         for (const source of sources) this.addWatchFile(source);
         const transpiled = await transpileRoute(

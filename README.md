@@ -380,7 +380,31 @@ polyroute({ experimental: { workers: { routes: ["app/api/primes/route.rs"] } } }
 - **The build writes one more chunk per worker route**, `polyroute-worker-<hash>.js`, with that route's core modules in a `polyroute/` folder beside it. Deploy the whole output, as with any route.
 - **Dev serves routes on the main thread.** Only `vite build` uses workers, and it can't be combined with `experimental.runtime: "wasmtime"` yet.
 
-On an Apple M1 with Node 24.21.0, a Farm.js production server took 10 connections counting primes below 100,000 in Rust while a probe called a TypeScript route every 5 ms. With the Rust route on the main thread, the TypeScript route answered at 24 to 72 ms p50. With the Rust route on two worker threads, it answered at 1.4 to 2.9 ms. The Rust route's own throughput didn't reliably change: it served 192 to 257 requests per second on workers and 123 to 337 on the main thread. Ranges are four interleaved rounds with other processes holding the load average at 9 to 13. More threads serve more requests only while cores are idle. [docs/benchmarks/2026-12-01-route-performance-round.md](docs/benchmarks/2026-12-01-route-performance-round.md) has the method and the throughput runs. [ADR 0053](docs/decisions/0053-run-routes-on-worker-threads.md) records the design.
+On an Apple M1 with Node 24.21.0, a Farm.js production server took 10 connections counting primes below 100,000 in Rust while a probe called a TypeScript route every 5 ms. With the Rust route on the main thread, the TypeScript route answered at 24 to 72 ms p50. With the Rust route on two worker threads, it answered at 1.4 to 2.9 ms. The Rust route's own throughput didn't reliably change: it served 192 to 257 requests per second on workers and 123 to 337 on the main thread. Ranges are four interleaved rounds with other processes holding the load average at 9 to 13. More threads serve more requests only while cores are idle. [docs/benchmarks/2026-12-01-route-performance-round.md](docs/benchmarks/2026-12-01-route-performance-round.md) has the method, the throughput runs, and the other changes this round measured and rejected. [ADR 0053](docs/decisions/0053-run-routes-on-worker-threads.md) records the design.
+
+## TinyGo (experimental)
+
+With `experimental.tinygo`, `vite build` compiles Go routes with [TinyGo](https://tinygo.org) instead of Go. The route's source, its `go.mod`, and polyroute's patched SDK stay the same:
+
+```ts
+polyroute({ experimental: { tinygo: { scheduler: "none" } } });
+```
+
+- **It needs TinyGo 0.45 or later on PATH**, and the two tools its `wasip2` target runs: [`wasm-tools`](https://github.com/bytecodealliance/wasm-tools) and binaryen's `wasm-opt`. A missing one fails the build with `TOOLCHAIN_MISSING`.
+- **`scheduler: "none"` makes each request cheaper**, but a route that starts a goroutine, or uses a package that does, fails to build with a message that says so. `tinygo: true` keeps TinyGo's default scheduler, which runs goroutines.
+- **TinyGo supports less of Go.** Its standard library and reflection support are narrower, so some packages don't build. The build error is TinyGo's own.
+- **Dev builds with Go.** A TinyGo build is an LLVM compile, 25 to 40 seconds for the slug route here, so only `vite build` uses it, and a route that only TinyGo rejects fails at build time. It can't be combined with `experimental.runtime: "wasmtime"` yet.
+- **Instances last 1,000 requests, as with Go.** TinyGo's runtime keeps each buffer the host writes into the route until the instance is replaced. Over 990 requests, the slug route's memory grew from 0.4 to 1.5 MB with TinyGo and from 0.2 to 3 MB without a scheduler, against 5.5 to 9.5 MB with Go.
+
+The polyglot example's Go slug route, measured in process on an Apple M1 with Node 24.21.0: 8 interleaved rounds, each build in a fresh process, CPU time per request from 7 batches of 400 after 300 warmup requests. Two identical Go builds came out 0.4% apart. Other processes held the load average at 7 to 11.
+
+| Build                       | CPU per request | First request | Core modules |
+| --------------------------- | --------------: | ------------: | -----------: |
+| Go (componentize-go)        |          366 µs |        137 ms |       6.9 MB |
+| TinyGo                      |  334 µs (−8.6%) |         65 ms |       1.8 MB |
+| TinyGo, `scheduler: "none"` | 249 µs (−31.9%) |         40 ms |       0.9 MB |
+
+[ADR 0054](docs/decisions/0054-build-go-routes-with-tinygo.md) records the design, and the [performance round](docs/benchmarks/2026-12-01-route-performance-round.md) has the method.
 
 ## How it works
 
@@ -432,7 +456,7 @@ Every error polyroute throws is a `PolyrouteError` with a stable `code`:
 | Code                         | When                                                                    |
 | ---------------------------- | ----------------------------------------------------------------------- |
 | `INVALID_OPTIONS`            | `polyroute()` got an option value it doesn't accept                     |
-| `TOOLCHAIN_MISSING`          | `cargo`, `go`, or `componentize-py` isn't on `PATH`                     |
+| `TOOLCHAIN_MISSING`          | `cargo`, `go`, `componentize-py`, or a TinyGo tool isn't on `PATH`      |
 | `TARGET_MISSING`             | The `wasm32-wasip2` Rust target isn't installed                         |
 | `BUILD_FAILED`               | The route doesn't compile; the message includes the toolchain's output  |
 | `CLIENT_IMPORT`              | A route was imported from browser code                                  |
@@ -505,7 +529,7 @@ So use polyroute when you want to write a route in another language and deploy i
 
 ## Limits
 
-- Rust routes build with wstd 0.5, Go routes with componentize-go 0.5.3 and go-wasi 0.1.2, and Python routes with componentize-py 0.25.
+- Rust routes build with wstd 0.5, Go routes with componentize-go 0.5.3 and go-wasi 0.1.2 (or TinyGo 0.45 with [`experimental.tinygo`](#tinygo-experimental)), and Python routes with componentize-py 0.25.
 - Python routes can import the standard library and modules next to the route. Third-party packages are untested; componentize-py picks up the active virtual environment's `site-packages`, so build in a clean one.
 - Request and response bodies are buffered in memory. Streaming isn't supported yet.
 - A route that sleeps blocks the Node event loop while it sleeps, unless it [sends requests](#outbound-requests), which makes its timers suspend it instead, or runs on [worker threads](#worker-threads-experimental).
@@ -517,7 +541,7 @@ So use polyroute when you want to write a route in another language and deploy i
 
 ## Development
 
-The tests build real routes, so they need every toolchain from the [quick start](#quick-start).
+The tests build real routes, so they need every toolchain from the [quick start](#quick-start), plus TinyGo, `wasm-tools`, and binaryen's `wasm-opt` for the [`experimental.tinygo`](#tinygo-experimental) tests.
 
 ```bash
 pnpm install

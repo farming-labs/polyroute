@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Rolldown } from "vite";
@@ -64,4 +64,22 @@ export async function buildClientEntry(entry: string, outDir: string): Promise<v
       rolldownOptions: { input: path.join(fixturesDir, entry) },
     },
   });
+}
+
+/** Each route's core modules in a build's `polyroute/` folder, by route directory. */
+export async function coreModules(serverDir: string): Promise<Map<string, Buffer[]>> {
+  const root = path.join(serverDir, "polyroute");
+  const routes = new Map<string, Buffer[]>();
+  for (const key of await readdir(root)) {
+    const files = (await readdir(path.join(root, key))).filter((name) => name.endsWith(".wasm"));
+    routes.set(key, await Promise.all(files.map((name) => readFile(path.join(root, key, name)))));
+  }
+  return routes;
+}
+
+// componentize-go builds a WASIp1 module and adapts it with the
+// `wasi_snapshot_preview1` adapter, so its core modules name it. TinyGo
+// targets WASIp2 directly.
+export function builtWithTinyGo(modules: Buffer[]): boolean {
+  return !modules.some((module) => module.includes("wasi_snapshot_preview1"));
 }

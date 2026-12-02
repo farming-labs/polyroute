@@ -891,6 +891,12 @@ export const GO_SDK_RUNTIME_DIGEST =
   "64a5b9596b3dce88068e3b525808a455f993d9533fb33531dc4009521947dd37";
 export const GO_SDK_RUNTIME_PATCHED_DIGEST =
   "13781ab34e099c5434eba1b9dc9c6a2824008dbea3106d111650a929e4da188a";
+/** The patched runtime for a TinyGo build. See {@link rewriteGoRuntimeForTinyGo}. */
+export const GO_SDK_RUNTIME_TINYGO_DIGEST =
+  "feb1e7741ca53b68913f0630a3822df28ca4a45a1af53f55da304b900c18d3c3";
+
+/** The compiler a Go route builds with. */
+export type GoCompiler = "go" | "tinygo";
 
 export function digestFiles(files: ReadonlyMap<string, string>): string {
   const hash = createHash("sha256");
@@ -1065,9 +1071,41 @@ export async function rewriteGoRuntime(
   return { files };
 }
 
+// Where the stock `cabi_realloc` begins. Everything from here to the end of
+// the file is the export and the runtime internals only it links.
+const REALLOC_SECTION =
+  "// NB: `cabi_realloc` may be called before the Go runtime has been initialized,";
+
+const TINYGO_REALLOC = `// polyroute: TinyGo's runtime exports \`cabi_realloc\` itself and keeps what it
+// allocates until \`free\`, and it has no \`procPin\` for the stock export to
+// link. Its collector doesn't move objects, so there's nothing to unpin.
+func Unpin() {}
+`;
+
+/**
+ * The same rewrite for a TinyGo build, without the module's `cabi_realloc`.
+ * Both exports would land in the same module.
+ */
+export async function rewriteGoRuntimeForTinyGo(
+  moduleDir: string,
+): Promise<{ files: Map<string, string>; reason?: string }> {
+  const { files, reason } = await rewriteGoRuntime(moduleDir);
+  if (reason !== undefined) return { files, reason };
+  const [shared, realloc, ...rest] = files.get(RUNTIME_FILE)!.split(REALLOC_SECTION);
+  if (shared === undefined || realloc === undefined || rest.length > 0) {
+    return { files, reason: "the runtime rewrite for TinyGo doesn't match" };
+  }
+  files.set(RUNTIME_FILE, `${shared}${TINYGO_REALLOC}`);
+  if (digestFiles(files) !== GO_SDK_RUNTIME_TINYGO_DIGEST) {
+    return { files, reason: "the runtime rewrite for TinyGo didn't produce the expected file" };
+  }
+  return { files };
+}
+
 const COMPLETE = ".polyroute-complete";
 
-async function copyModule(from: string, to: string): Promise<void> {
+/** Copies a directory tree, leaving every file writable. */
+export async function copyModule(from: string, to: string): Promise<void> {
   for (const name of await listFiles(from)) {
     const target = path.join(to, ...name.split("/"));
     await mkdir(path.dirname(target), { recursive: true });
@@ -1093,9 +1131,16 @@ export function preparePatchedGoSdk(
 export function preparePatchedGoRuntime(
   moduleDir: string,
   cacheDir: string,
+  compiler: GoCompiler = "go",
 ): Promise<{ dir: string } | { reason: string }> {
-  const dir = path.join(cacheDir, "go", "runtime", GO_SDK_RUNTIME_PATCHED_DIGEST.slice(0, 16));
-  return preparePatchedModule(moduleDir, dir, rewriteGoRuntime);
+  const digest =
+    compiler === "tinygo" ? GO_SDK_RUNTIME_TINYGO_DIGEST : GO_SDK_RUNTIME_PATCHED_DIGEST;
+  const dir = path.join(cacheDir, "go", "runtime", digest.slice(0, 16));
+  return preparePatchedModule(
+    moduleDir,
+    dir,
+    compiler === "tinygo" ? rewriteGoRuntimeForTinyGo : rewriteGoRuntime,
+  );
 }
 
 async function preparePatchedModule(
@@ -1106,14 +1151,29 @@ async function preparePatchedModule(
   if (existsSync(path.join(dir, COMPLETE))) return { dir };
   const { files, reason } = await rewrite(moduleDir);
   if (reason !== undefined) return { reason };
-  // Another build may write the same copy at once, so each writes its own
-  // directory and moves it into place.
-  const staging = `${dir}.${randomUUID()}`;
-  try {
+  await writeCacheDirectory(dir, async (staging) => {
     await copyModule(moduleDir, staging);
     for (const [name, source] of files) {
       await writeFile(path.join(staging, ...name.split("/")), source);
     }
+  });
+  return { dir };
+}
+
+/**
+ * Writes a directory in polyroute's cache once, with `fill`, unless it's
+ * already complete. Another build may write the same directory at once, so
+ * each fills its own and moves it into place.
+ */
+export async function writeCacheDirectory(
+  dir: string,
+  fill: (staging: string) => Promise<void>,
+): Promise<void> {
+  if (existsSync(path.join(dir, COMPLETE))) return;
+  const staging = `${dir}.${randomUUID()}`;
+  try {
+    await mkdir(staging, { recursive: true });
+    await fill(staging);
     await writeFile(path.join(staging, COMPLETE), "");
     await mkdir(path.dirname(dir), { recursive: true });
     await rename(staging, dir).catch((error: NodeJS.ErrnoException) => {
@@ -1122,7 +1182,6 @@ async function preparePatchedModule(
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
-  return { dir };
 }
 
 /** Whether `GOFLAGS` already chooses a go.mod, which the patch would override. */
@@ -1142,7 +1201,13 @@ export function appendGoflag(goflags: string | undefined, flag: string): string 
 }
 
 export type GoSdkPatch =
-  | { patched: true; env: { GOFLAGS: string }; dispose(): Promise<void> }
+  | {
+      patched: true;
+      env: { GOFLAGS: string };
+      /** The patched copy of the SDK the build uses. */
+      sdkDir: string;
+      dispose(): Promise<void>;
+    }
   | { patched: false; reason: string };
 
 export interface GoSdkPatchInput {
@@ -1158,6 +1223,8 @@ export interface GoSdkPatchInput {
   missing: string;
   /** Defaults to the process's `GOFLAGS`. */
   goflags?: string | undefined;
+  /** Defaults to `"go"`. A TinyGo build gets a runtime without `cabi_realloc`. */
+  compiler?: GoCompiler | undefined;
 }
 
 interface GoModule {
@@ -1196,6 +1263,7 @@ export async function prepareGoSdkPatch({
   version,
   missing,
   goflags = process.env.GOFLAGS,
+  compiler = "go",
 }: GoSdkPatchInput): Promise<GoSdkPatch> {
   if (goflagsSetModfile(goflags)) return { patched: false, reason: "GOFLAGS sets -modfile" };
   if (existsSync(path.join(routeDir, "vendor"))) {
@@ -1213,7 +1281,7 @@ export async function prepareGoSdkPatch({
 
   const sdk = await preparePatchedGoSdk(sdkModule.dir, cacheDir);
   if ("reason" in sdk) return { patched: false, reason: sdk.reason };
-  const runtime = await preparePatchedGoRuntime(runtimeModule.dir, cacheDir);
+  const runtime = await preparePatchedGoRuntime(runtimeModule.dir, cacheDir, compiler);
   if ("reason" in runtime) return { patched: false, reason: runtime.reason };
 
   const modfile = path.join(workDir, `route-${randomUUID()}.mod`);
@@ -1232,6 +1300,7 @@ export async function prepareGoSdkPatch({
   return {
     patched: true,
     env: { GOFLAGS },
+    sdkDir: sdk.dir,
     dispose: async () => {
       await rm(modfile, { force: true });
       await rm(sumfile, { force: true });
