@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin, ResolvedConfig } from "vite";
@@ -129,7 +129,14 @@ function resolveWorkerOptions(
   }
   if (routes !== undefined) {
     const invalid = Array.isArray(routes)
-      ? routes.filter((route) => typeof route !== "string" || findLanguage(route) === undefined)
+      ? routes.filter(
+          (route) =>
+            typeof route !== "string" ||
+            // A route's label is relative to `root`, so an absolute path never matches one.
+            path.isAbsolute(route) ||
+            path.win32.isAbsolute(route) ||
+            findLanguage(route) === undefined,
+        )
       : [routes];
     if (invalid.length > 0 || !Array.isArray(routes) || routes.length === 0) {
       throw new PolyrouteError(
@@ -398,7 +405,9 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
       // each build environment loads only its own routes.
       if (workers?.routes !== undefined && config.command === "build") {
         const missing = [...workers.routes].filter(
-          (route) => !existsSync(path.resolve(config.root, route)),
+          (route) =>
+            statSync(path.resolve(config.root, route), { throwIfNoEntry: false })?.isFile() !==
+            true,
         );
         if (missing.length > 0) {
           throw new PolyrouteError(

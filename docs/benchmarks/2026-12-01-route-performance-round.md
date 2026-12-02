@@ -7,7 +7,7 @@ Apple M1 (4 performance and 4 efficiency cores), 16 GB, macOS (Darwin 25.2.0), N
 - **Latency under mixed load, over HTTP.** A server process and a client process. The client keeps 10 connections busy counting primes below 100,000 in Rust while one more loop calls a light TypeScript route, then waits 5 ms, for 4 seconds after a 1-second warmup. Four rounds alternate which build goes first.
 - **Throughput.** The same 10 connections on the heavy input alone, 3 seconds after a 1-second warmup.
 
-The mixed-load and throughput harnesses that produced these tables aren't checked in. From the repository root, `pnpm --filter polyroute-example-polyglot build --mode workers` builds the example with every Rust, Go, and Python route on worker threads, and `node scripts/bench.mjs --baseline <file>` measures every route of the example over HTTP alongside another build's `dist/server.js`, alternating rounds.
+The mixed-load and throughput harnesses that produced these tables aren't checked in. From the repository root, `pnpm --filter polyroute-example-polyglot build --mode workers` builds the example with every Rust, Go, and Python route on worker threads, and `node scripts/bench.mjs --no-build --baseline <file>` then measures that build over HTTP alongside another build's `dist/server.js`, alternating rounds. Without `--no-build`, the script rebuilds the example without workers first. It measures the Rust, Go, Python, and light TypeScript routes; `--matched` adds primes to 100,000 and each route's TypeScript counterpart.
 
 ## Worker threads
 

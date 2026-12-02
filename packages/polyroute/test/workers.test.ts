@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -243,6 +243,14 @@ describe("experimental.workers options", () => {
     [{ threads: 0 }, "`experimental.workers.threads` must be a positive integer, but it's 0."],
     [{ routes: [] }, "`experimental.workers.routes` must list route files"],
     [{ routes: ["app/api/primes"] }, "`experimental.workers.routes` must list route files"],
+    [
+      { routes: [path.resolve("app/api/primes/route.rs")] },
+      "`experimental.workers.routes` must list route files",
+    ],
+    [
+      { routes: ["C:\\app\\api\\primes\\route.rs"] },
+      "`experimental.workers.routes` must list route files",
+    ],
     ["yes", '`experimental.workers` must be `true` or an object, but it\'s "yes".'],
   ])("rejects %j", (workers, message) => {
     expect(() => polyroute({ experimental: { workers: workers as never } })).toThrow(
@@ -278,6 +286,23 @@ describe("experimental.workers options", () => {
       );
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails a build that lists a directory named like a route file", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "polyroute-workers-directory-"));
+    try {
+      await mkdir(path.join(root, "api/route.rs"), { recursive: true });
+      await writeFile(path.join(root, "entry.ts"), "export {};\n");
+      await expect(
+        buildServerEntry("entry.ts", path.join(root, "out"), root, {
+          experimental: { workers: { routes: ["api/route.rs"] } },
+        }),
+      ).rejects.toThrow(
+        "`experimental.workers.routes` lists `api/route.rs`, but there's no such file",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
