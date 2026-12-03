@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { robustRename } from "../rename.js";
 import { runTool } from "./process.js";
 
 /** The Go SDK whose generated bindings polyroute patches while it builds a route. */
@@ -1176,7 +1177,7 @@ export async function writeCacheDirectory(
     await fill(staging);
     await writeFile(path.join(staging, COMPLETE), "");
     await mkdir(path.dirname(dir), { recursive: true });
-    await rename(staging, dir).catch((error: NodeJS.ErrnoException) => {
+    await robustRename(staging, dir).catch((error: NodeJS.ErrnoException) => {
       if (!existsSync(path.join(dir, COMPLETE))) throw error;
     });
   } finally {
