@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { transpileBytes } from "@bytecodealliance/jco-transpile";
 import { PolyrouteError } from "./errors.js";
+import { robustRename } from "./rename.js";
 import {
   HTTP_HANDLER_INTERFACE,
   OUTGOING_HANDLER_INTERFACE,
@@ -159,7 +160,7 @@ export async function transpileRoute(
   // Write then rename so a concurrent reader never sees a partial file.
   const temporary = `${cacheFile}.${process.pid}.tmp`;
   await writeFile(temporary, JSON.stringify(entry));
-  await rename(temporary, cacheFile);
+  await robustRename(temporary, cacheFile);
   return { key, ...entry };
 }
 
