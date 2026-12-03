@@ -21,7 +21,8 @@ export async function writeFileAtomically(file: string, data: string | Uint8Arra
     await writeFile(temporary, data);
     await robustRename(temporary, file);
   } catch (error) {
-    await rm(temporary, { force: true });
+    // Best effort, so the write's or rename's error is the one reported.
+    await rm(temporary, { force: true }).catch(() => {});
     throw error;
   }
 }
