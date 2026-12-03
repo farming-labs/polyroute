@@ -1,11 +1,11 @@
 import { constants } from "node:fs";
-import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { writeCacheDirectory } from "./languages/go-sdk.js";
-import { renameUntil, robustRename } from "./rename.js";
+import { renameUntil, robustRename, writeFileAtomically } from "./rename.js";
 
 const windows = process.platform === "win32";
 // libuv's UV_FS_O_EXLOCK, which Node doesn't name: open the file without
@@ -110,4 +110,21 @@ it.runIf(windows)("moves a cache directory into place once a file in it is let g
     await released;
   }
   expect(await readFile(path.join(dir, "module.wasm"), "utf8")).toBe("bytes");
+});
+
+it("writes a file through a temporary file it doesn't leave behind", async () => {
+  const file = path.join(directory, "entry.json");
+  await Promise.all(["1", "2", "3", "4"].map((data) => writeFileAtomically(file, data)));
+  expect(["1", "2", "3", "4"]).toContain(await readFile(file, "utf8"));
+  expect(await readdir(directory)).toEqual(["entry.json"]);
+});
+
+it("removes its temporary file when the rename fails", async () => {
+  // A directory at the target refuses the rename on every platform.
+  const file = path.join(directory, "entry.json");
+  await mkdir(file);
+  await expect(writeFileAtomically(file, "{}")).rejects.toMatchObject({
+    code: expect.stringMatching(/^(EISDIR|EPERM|EEXIST|ENOTEMPTY)$/),
+  });
+  expect(await readdir(directory)).toEqual(["entry.json"]);
 });

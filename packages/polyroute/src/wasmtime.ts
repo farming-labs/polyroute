@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { PolyrouteError } from "./errors.js";
-import { robustRename } from "./rename.js";
+import { writeFileAtomically } from "./rename.js";
 
 /** Bump when the cached machine code's format, naming, or compiler settings change. */
 const CACHE_FORMAT = 3;
@@ -92,10 +92,7 @@ export async function precompileRoute(
       );
     }
     await mkdir(path.dirname(file), { recursive: true });
-    // Write then rename so a concurrent build never reads a partial file.
-    const temporary = `${file}.${process.pid}.tmp`;
-    await writeFile(temporary, compiled);
-    await robustRename(temporary, file);
+    await writeFileAtomically(file, compiled);
   }
   return { key, target, file, addonFile: addonPath };
 }
