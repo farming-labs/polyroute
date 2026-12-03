@@ -65,32 +65,49 @@ it("fails at once when a directory is already at the target", async () => {
   expect(attempt).toHaveBeenCalledTimes(1);
 });
 
+/**
+ * Holds `file` open without sharing it and checks that a plain rename of
+ * `moved` is refused meanwhile, which is what happened before robustRename.
+ * The handle closes 300 ms later, when `released` settles, or at once if the
+ * check fails, so cleanup still works on Windows.
+ */
+async function holdOpen(file: string, moved: string): Promise<{ released: Promise<void> }> {
+  const handle = await open(file, constants.O_RDONLY | EXCLUSIVE);
+  try {
+    await expect(rename(moved, `${moved}.moved`)).rejects.toMatchObject({
+      code: expect.stringMatching(HELD),
+    });
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+  return { released: sleep(300).then(() => handle.close()) };
+}
+
 it.runIf(windows)("renames a file once another handle lets go of it", async () => {
   const from = path.join(directory, "entry.json.tmp");
   const to = path.join(directory, "entry.json");
   await writeFile(from, "{}");
-  const handle = await open(from, constants.O_RDONLY | EXCLUSIVE);
-  // The control: a plain rename is refused while the handle is open.
-  await expect(rename(from, to)).rejects.toMatchObject({ code: expect.stringMatching(HELD) });
-  const closed = sleep(300).then(() => handle.close());
-  await robustRename(from, to);
-  await closed;
+  const { released } = await holdOpen(from, from);
+  try {
+    await robustRename(from, to);
+  } finally {
+    await released;
+  }
   expect(await readFile(to, "utf8")).toBe("{}");
 });
 
 it.runIf(windows)("moves a cache directory into place once a file in it is let go", async () => {
   const dir = path.join(directory, "entry");
-  let closed: Promise<void> | undefined;
-  await writeCacheDirectory(dir, async (staging) => {
-    const file = path.join(staging, "module.wasm");
-    await writeFile(file, "bytes");
-    const handle = await open(file, constants.O_RDONLY | EXCLUSIVE);
-    // The control: a plain rename of the directory is refused meanwhile.
-    await expect(rename(staging, `${staging}.moved`)).rejects.toMatchObject({
-      code: expect.stringMatching(HELD),
+  let released: Promise<void> | undefined;
+  try {
+    await writeCacheDirectory(dir, async (staging) => {
+      const file = path.join(staging, "module.wasm");
+      await writeFile(file, "bytes");
+      ({ released } = await holdOpen(file, staging));
     });
-    closed = sleep(300).then(() => handle.close());
-  });
-  await closed;
+  } finally {
+    await released;
+  }
   expect(await readFile(path.join(dir, "module.wasm"), "utf8")).toBe("bytes");
 });
