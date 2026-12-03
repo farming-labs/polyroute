@@ -731,4 +731,24 @@ describe("prebuilt components", () => {
     expect(response.headers.get("x-served-by")).toBe("rust");
     expect(await response.text()).toContain("path=/prebuilt\n");
   });
+
+  // Two routes that are the same component share a cache entry, and a build
+  // loads them at once.
+  it("transpiles one component for several routes at once into an empty cache", async () => {
+    const { wasm } = await buildRustRoute({
+      routeFile: path.join(fixturesDir, "echo/route.rs"),
+      label: "echo/route.rs",
+      cacheDir: path.join(cacheDir, "polyroute"),
+    });
+    const emptyCache = path.join(outDir, "same-component-cache");
+    const transpiled = await Promise.all(
+      ["a.wasm", "b.wasm", "c.wasm", "d.wasm"].map((label) =>
+        transpileRoute(wasm, label, emptyCache, ""),
+      ),
+    );
+    expect(new Set(transpiled.map(({ key }) => key)).size).toBe(1);
+    expect(await readdir(path.join(emptyCache, "transpiled"))).toEqual([
+      `${transpiled[0]?.key}.json`,
+    ]);
+  });
 });

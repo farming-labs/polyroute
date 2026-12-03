@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadAddon } from "@farming-labs/polyroute-wasmtime";
@@ -30,6 +30,24 @@ it.each([
     expect(result.file).not.toBe(previous);
     expect(await readFile(previous, "utf8")).toBe(contents);
     expect(await readFile(result.file)).toEqual(Buffer.from(addon.precompile(component)));
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+it("precompiles one component for several routes at once into an empty cache", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "polyroute-same-component-"));
+  try {
+    const component = new Uint8Array([0, 97, 115, 109, 13, 0, 1, 0]);
+    const results = await Promise.all(
+      ["a.wasm", "b.wasm", "c.wasm", "d.wasm"].map((label) =>
+        precompileRoute(component, label, directory),
+      ),
+    );
+    const file = results[0]?.file ?? "";
+    expect(results.every((result) => result.file === file)).toBe(true);
+    expect(await readdir(path.dirname(file))).toEqual([path.basename(file)]);
+    expect(await readFile(file)).toEqual(Buffer.from(loadAddon().precompile(component)));
   } finally {
     await rm(directory, { recursive: true });
   }

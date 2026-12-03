@@ -1,4 +1,5 @@
-import { rename, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { rename, rm, stat, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
 // Windows refuses to rename a file, or a directory holding one, while another
@@ -8,6 +9,23 @@ import { setTimeout as sleep } from "node:timers/promises";
 // and Next.js retry those codes for up to a minute.
 const HELD_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 const WINDOWS_TIMEOUT_MS = 60_000;
+
+/**
+ * Writes `file` through a temporary file of its own, so a reader never sees a
+ * partial file. Builds in one process can write the same cache entry at once,
+ * for example two routes that are the same component.
+ */
+export async function writeFileAtomically(file: string, data: string | Uint8Array): Promise<void> {
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, data);
+    await robustRename(temporary, file);
+  } catch (error) {
+    // Best effort, so the write's or rename's error is the one reported.
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+}
 
 /** `rename`, retried on Windows while another process holds `from` or `to` open. */
 export function robustRename(from: string, to: string): Promise<void> {
