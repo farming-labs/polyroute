@@ -148,14 +148,20 @@ async function buildWithTinyGo({
   sdk,
 }: TinyGoInput): Promise<void> {
   const missing = `\`experimental.tinygo\` builds \`${label}\` with TinyGo, but \`tinygo\` isn't on PATH. Install TinyGo 0.45 or later from https://tinygo.org/getting-started/install/, or remove \`experimental.tinygo\`.`;
-  const env = await runTool("tinygo", ["env", "TINYGOROOT"], { cwd: routeDir, missing });
-  const root = env.stdout.trim();
-  if (env.exitCode !== 0 || root === "") {
+  const env = await runTool("tinygo", ["env", "TINYGOROOT", "GOCACHE"], { cwd: routeDir, missing });
+  const [root = "", tinygoCache = ""] = env.stdout.split(/\r?\n/).map((line) => line.trim());
+  if (env.exitCode !== 0 || root === "" || tinygoCache === "") {
     throw new PolyrouteError(
       "BUILD_FAILED",
-      `\`tinygo env TINYGOROOT\` failed, so polyroute can't find TinyGo's WASI files:\n\n${`${env.stdout}${env.stderr}`.trimEnd()}`,
+      `\`tinygo env TINYGOROOT GOCACHE\` failed, so polyroute can't find TinyGo's WASI files and cache:\n\n${`${env.stdout}${env.stderr}`.trimEnd()}`,
     );
   }
+  // TinyGo 0.45 takes the lock on its wasi-libc build before anything creates
+  // its cache directory, and builds without the lock when it can't open the
+  // lock file. On a machine's first TinyGo build, a build in another process
+  // then builds wasi-libc too, and on Windows replacing lib.a fails with
+  // "Access is denied" while the other build has it open.
+  await mkdir(tinygoCache, { recursive: true });
   const witDir = await prepareTinyGoWit(root, sdk.sdkDir, cacheDir);
   const result = await runTool(
     "tinygo",
