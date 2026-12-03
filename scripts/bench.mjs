@@ -35,8 +35,9 @@ const { values: flags } = parseArgs({
     build: { type: "boolean", default: true },
     cold: { type: "boolean", default: false },
     mixed: { type: "boolean", default: false },
-    heavy: { type: "string", default: "Rust (primes to 100,000)" },
-    light: { type: "string", default: "TypeScript" },
+    // No parseArgs defaults, so a run without `--mixed` can tell they were passed.
+    heavy: { type: "string" },
+    light: { type: "string" },
     "no-build": { type: "boolean", default: false },
     rounds: { type: "string", default: "3" },
     duration: { type: "string", default: "5" },
@@ -90,16 +91,21 @@ if (flags.mixed && flags.route !== undefined) {
   console.error("`--route` doesn't apply to `--mixed`. Use `--heavy` and `--light`.");
   process.exit(2);
 }
-function mixedRoute(flag) {
-  const route = benchmarkRoutes.find(({ name }) => name === flags[flag]);
+if (!flags.mixed && (flags.heavy !== undefined || flags.light !== undefined)) {
+  console.error("`--heavy` and `--light` apply only to `--mixed`.");
+  process.exit(2);
+}
+function mixedRoute(flag, fallback) {
+  const name = flags[flag] ?? fallback;
+  const route = benchmarkRoutes.find((candidate) => candidate.name === name);
   if (route === undefined) {
-    console.error(`Unknown \`--${flag}\`: ${flags[flag]}. Use a name from the results table.`);
+    console.error(`Unknown \`--${flag}\`: ${name}. Use a name from the results table.`);
     process.exit(2);
   }
   return route;
 }
-const heavyRoute = flags.mixed ? mixedRoute("heavy") : undefined;
-const lightRoute = flags.mixed ? mixedRoute("light") : undefined;
+const heavyRoute = flags.mixed ? mixedRoute("heavy", "Rust (primes to 100,000)") : undefined;
+const lightRoute = flags.mixed ? mixedRoute("light", "TypeScript") : undefined;
 // The light route waits this long after each response, so it samples latency
 // without adding load of its own.
 const lightGapMs = 5;

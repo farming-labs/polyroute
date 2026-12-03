@@ -212,6 +212,11 @@ test("mixed-load usage errors name the flag", async () => {
     [["--mixed", "--light", "typo"], /Unknown `--light`: typo/],
     [["--mixed", "--cold"], /`--mixed` and `--cold` measure different things/],
     [["--mixed", "--route", "TypeScript"], /`--route` doesn't apply to `--mixed`/],
+    [
+      ["--heavy", "TypeScript (primes to 10,000)"],
+      /`--heavy` and `--light` apply only to `--mixed`/,
+    ],
+    [["--cold", "--light", "TypeScript"], /`--heavy` and `--light` apply only to `--mixed`/],
   ];
   for (const [args, message] of cases) {
     await assert.rejects(run(...args), (error) => {
