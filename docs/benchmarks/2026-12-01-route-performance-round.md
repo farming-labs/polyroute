@@ -15,7 +15,7 @@ Apple M1 (4 performance and 4 efficiency cores), 16 GB, macOS (Darwin 25.2.0), N
 - **Latency under mixed load, over HTTP.** A server process and a client process. The client keeps 10 connections busy counting primes below 100,000 in Rust while one more loop calls a light TypeScript route, then waits 5 ms, for 4 seconds after a 1-second warmup. Four rounds alternate which build goes first.
 - **Throughput.** The same 10 connections on the heavy input alone, 3 seconds after a 1-second warmup.
 
-The mixed-load and throughput harnesses that produced these tables aren't checked in. From the repository root, `pnpm --filter polyroute-example-polyglot build --mode workers` builds the example with every Rust, Go, and Python route on worker threads, and `node scripts/bench.mjs --no-build --baseline <file>` then measures that build over HTTP alongside another build's `dist/server.js`, alternating rounds. Without `--no-build`, the script rebuilds the example without workers first. It measures the Rust, Go, Python, and light TypeScript routes; `--matched` adds primes to 100,000 and each route's TypeScript counterpart.
+The harnesses that produced the round's tables aren't checked in: the in-process timer, and the HTTP clients that ran against a Farm.js server, a plain Node server, and a prototype pool. `scripts/bench.mjs` repeats the HTTP methods on the example's own server, and the re-check under [Worker threads](#worker-threads) used it. From the repository root, `pnpm --filter polyroute-example-polyglot build --mode workers` builds the example with every Rust, Go, and Python route on worker threads, and `node scripts/bench.mjs --no-build --baseline <file>` then measures that build over HTTP alongside another build's `dist/server.js`, alternating rounds. Without `--no-build`, the script rebuilds the example without workers first. It measures the Rust, Go, Python, and light TypeScript routes; `--matched` adds primes to 100,000 and each route's TypeScript counterpart. `--mixed` repeats the mixed-load method: 10 connections on primes to 100,000 while one more loop calls the light TypeScript route and waits 5 ms after each response. `--heavy` and `--light` pick other routes.
 
 ## Worker threads
 
@@ -38,6 +38,13 @@ The same test against a plain Node HTTP server that calls the polyglot example's
 On the main thread, the TypeScript route waits behind whatever the Rust route is computing. On worker threads, it waits only for its own turn on the main thread.
 
 Throughput depends on idle cores. With a prototype pool on the example, the heavy input served 462 requests per second on the main thread and 1,554 on 4 threads (3.4×) in a run at load average 2.6. In four later rounds at load average 3.7 to 4.1, 4 threads served 1.19× to 1.87× the main thread, and never less. At load average 6, single rounds ranged from 0.77× to 2.39×. So the dependable result is the latency of everything else on the server, not the heavy route's throughput.
+
+Rechecked on `main` after both options merged (a923c4b). The example was built twice, without workers and with `--mode workers` (every Rust, Go, and Python route on worker threads, at the default 7 threads), and each `dist/` was copied aside. Then `node scripts/bench.mjs --mixed --rounds 4 --duration 4 --baseline <main>/dist/server.js --server <workers>/dist/server.js` measured both, alternating which went first. Load average 20 to 27, median of four rounds with the range:
+
+| Build   |      TypeScript p50 |       TypeScript p95 | TypeScript samples |      Rust req/s |              Rust p95 | Errors |
+| ------- | ------------------: | -------------------: | -----------------: | --------------: | --------------------: | -----: |
+| Main    | 50.4 ms (19.6–74.9) | 96.2 ms (39.9–163.2) |        67 (43–149) |   152 (130–397) | 143.8 ms (43.0–211.5) |      0 |
+| Workers | 0.63 ms (0.56–0.71) |     2.3 ms (2.1–3.2) |      656 (584–679) | 885 (574–1,377) |   37.6 ms (14.0–67.1) |      0 |
 
 A light request gets slower. Through the prototype pool, the Rust route with almost no work served 13,655 to 18,343 requests per second on 1 to 6 threads, against 24,879 on the main thread: each request costs a message to the thread and back. That's why the option lists routes instead of moving all of them.
 
