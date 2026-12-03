@@ -48,6 +48,23 @@ jobs:
         with:
           tinygo-version: "0.45.0"
           binaryen-version: "133"
+      # TinyGo builds wasi-libc and compiler-rt into its cache the first time a
+      # test needs them, about 7 s on an M1, then renames each into place. On a
+      # fresh Windows runner that rename was once refused while another process
+      # held the new file. Restoring the libraries skips both.
+      - name: Find TinyGo's cache
+        id: tinygo-cache
+        shell: bash
+        run: |
+          echo "dir=$(tinygo env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "version=$(tinygo version | cut -d ' ' -f 3)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.tinygo-cache.outputs.dir }}/wasi-libc-*
+            ${{ steps.tinygo-cache.outputs.dir }}/compiler-rt-*
+          # No restore-keys: another TinyGo version's libraries mustn't be used.
+          key: tinygo-${{ steps.tinygo-cache.outputs.version }}-c-libraries-${{ runner.os }}-${{ runner.arch }}
       - uses: bytecodealliance/actions/wasm-tools/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1.1.3
         with:
           version: "1.263.0"
