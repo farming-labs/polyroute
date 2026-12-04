@@ -1,8 +1,9 @@
 import { realpathSync } from "node:fs";
-import { readFile, readdir } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, utimes } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Rolldown } from "vite";
+import { CACHE_LIMIT_BYTES } from "../src/cache.js";
 import { polyroute, type PolyrouteOptions } from "../src/index.js";
 
 export const fixturesDir = fileURLToPath(new URL("./fixtures/", import.meta.url));
@@ -49,6 +50,23 @@ export async function buildServerEntry(
   if (chunk === undefined) throw new Error(`The build of ${entry} produced no entry chunk.`);
   const file = path.join(outDir, chunk.fileName);
   return { file, code: await readFile(file, "utf8") };
+}
+
+/**
+ * Writes a cache entry as large as the cache's limit, last used a day ago, so
+ * the next entry a build writes puts the cache over its limit. The file is
+ * sparse where the file system supports it.
+ */
+export async function writeOldCacheEntry(file: string): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  const handle = await open(file, "w");
+  try {
+    await handle.truncate(CACHE_LIMIT_BYTES);
+  } finally {
+    await handle.close();
+  }
+  const day = new Date(Date.now() - 86_400_000);
+  await utimes(file, day, day);
 }
 
 export async function buildClientEntry(entry: string, outDir: string): Promise<void> {
