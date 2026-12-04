@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { build, type Rolldown } from "vite";
 import { CACHE_LIMIT_BYTES } from "../src/cache.js";
 import { polyroute, type PolyrouteOptions } from "../src/index.js";
+import { findLanguage } from "../src/languages/index.js";
+import { transpileRoute } from "../src/transpile.js";
 
 export const fixturesDir = fileURLToPath(new URL("./fixtures/", import.meta.url));
 
@@ -67,6 +69,30 @@ export async function writeOldCacheEntry(file: string): Promise<void> {
   }
   const day = new Date(Date.now() - 86_400_000);
   await utimes(file, day, day);
+}
+
+/**
+ * The bindings polyroute generates for fixture routes, as dev serves them.
+ * `vite build` minifies them, so read polyroute's rewrites of jco's output
+ * here. The routes come from the cache a build of the same fixtures fills.
+ */
+export async function transpiledBindings(labels: readonly string[]): Promise<string> {
+  const routeCache = path.join(cacheDir, "polyroute");
+  const bindings = await Promise.all(
+    labels.map(async (label) => {
+      const routeFile = path.join(fixturesDir, label);
+      const language = findLanguage(routeFile);
+      if (language === undefined) throw new Error(`No language builds ${label}.`);
+      const { wasm } = await language.build({
+        root: fixturesDir,
+        routeFile,
+        label,
+        cacheDir: routeCache,
+      });
+      return (await transpileRoute(wasm, label, routeCache, language.handlerHint)).bindings;
+    }),
+  );
+  return bindings.join("\n");
 }
 
 export async function buildClientEntry(entry: string, outDir: string): Promise<void> {

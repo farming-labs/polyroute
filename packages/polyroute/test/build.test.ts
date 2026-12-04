@@ -19,6 +19,7 @@ import {
   buildServerEntry,
   cacheDir,
   fixturesDir,
+  transpiledBindings,
   type BuiltEntry,
 } from "./helpers.js";
 
@@ -38,13 +39,29 @@ async function count(route: WasiHttpRoute, path = "/"): Promise<number> {
   return Number(await (await route.fetch(new Request(`http://localhost${path}`))).text());
 }
 
+// The routes `server-entry.ts` exports.
+const SERVER_ENTRY_ROUTES = [
+  "echo/route.rs",
+  "panic/route.rs",
+  "crate/route.rs",
+  "python/echo/route.py",
+  "python/raise/route.py",
+  "go/echo/route.go",
+  "go/panic/route.go",
+  "counter/route.rs",
+  "go/counter/route.go",
+];
+
 let outDir: string;
 let built: BuiltEntry;
+// The same routes' bindings before `vite build` minifies them.
+let bindings: string;
 let routes: ServerEntry;
 
 beforeAll(async () => {
   outDir = await mkdtemp(path.join(tmpdir(), "polyroute-build-"));
   built = await buildServerEntry("server-entry.ts", path.join(outDir, "server"));
+  bindings = await transpiledBindings(SERVER_ENTRY_ROUTES);
   routes = (await import(pathToFileURL(built.file).href)) as ServerEntry;
 });
 
@@ -76,8 +93,16 @@ describe("production build", () => {
     expect(built.code).not.toMatch(/\bimport\(\s*["'](?!node:)/);
   });
 
+  it("minifies each route's bindings and keeps their function and class names", () => {
+    // A local of jco's `instantiate`, which minifying renames.
+    expect(bindings).toMatch(/\b_jcoTaskCompatImportContext\b/);
+    expect(built.code).not.toMatch(/\b_jcoTaskCompatImportContext\b/);
+    expect(built.code).toMatch(/\bclass ComponentAsyncState\b/);
+    expect(built.code).toMatch(/\b_trampoline\d+\b/);
+  });
+
   it("reads JCO_DEBUG once per route instead of on every call into the guest", () => {
-    const reads = built.code.split("\n").filter((line) => line.includes("JCO_DEBUG"));
+    const reads = bindings.split("\n").filter((line) => line.includes("JCO_DEBUG"));
     expect(reads.length).toBeGreaterThan(0);
     for (const read of reads) {
       expect(read).toMatch(
@@ -89,43 +114,41 @@ describe("production build", () => {
   it("calls every synchronous host import without jco's async task bookkeeping", () => {
     // The server entry has Rust, Python, and Go routes. Each import's trampoline
     // starts with the may-leave check jco used to run in the lowering wrapper.
-    const trampolines = built.code.match(/\b_trampoline\d+\.fnName = "/g) ?? [];
+    const trampolines = bindings.match(/\b_trampoline\d+\.fnName = "/g) ?? [];
     const direct =
-      built.code.match(
-        /\$checkMayLeave(?:\$\d+)?\(_jcoTaskCompatImportContext\.mayLeave, \d+\);/g,
-      ) ?? [];
+      bindings.match(/\$checkMayLeave(?:\$\d+)?\(_jcoTaskCompatImportContext\.mayLeave, \d+\);/g) ??
+      [];
     expect(trampolines.length).toBeGreaterThan(0);
     expect(direct.length).toBe(trampolines.length);
-    expect(built.code).not.toMatch(/_lowerImportBackwardsCompat(?:\$\d+)?\.bind\(/);
+    expect(bindings).not.toMatch(/_lowerImportBackwardsCompat(?:\$\d+)?\.bind\(/);
   });
 
   it("looks up the guest's thread once per task when lowering into its memory", () => {
     // Every realloc call jco wraps goes through a per-instance wrapper instead.
-    expect(built.code).toMatch(/const __polyrouteRealloc\d+_\d+_\d+ = \(\(\) => \{/);
-    expect(built.code).not.toMatch(/\bresult = realloc\d+(?:\$\d+)?\(\.\.\.args\);/);
+    expect(bindings).toMatch(/const __polyrouteRealloc\d+_\d+_\d+ = \(\(\) => \{/);
+    expect(bindings).not.toMatch(/\bresult = realloc\d+(?:\$\d+)?\(\.\.\.args\);/);
   });
 
   it("copies each list of header fields into the guest in one pass", () => {
     // Each route reads its request headers through `fields.entries`.
     const entries =
-      built.code.match(/\b_trampoline\d+\.fnName = "wasi:http\/types@0\.2\.\d+#entries";/g) ?? [];
+      bindings.match(/\b_trampoline\d+\.fnName = "wasi:http\/types@0\.2\.\d+#entries";/g) ?? [];
     const onePass =
-      built.code.match(/\bif \(!__polyrouteCopyFieldEntries\d+_\d+_\d+(?:\$\d+)?\(/g) ?? [];
+      bindings.match(/\bif \(!__polyrouteCopyFieldEntries\d+_\d+_\d+(?:\$\d+)?\(/g) ?? [];
     expect(entries.length).toBeGreaterThan(0);
     expect(onePass.length).toBe(entries.length);
   });
 
   it("copies each byte list a guest passes the host through a view of its memory", () => {
     // Every route writes its response body through `output-stream.write`.
-    const viaView =
-      built.code.match(/= __polyrouteCopyBytes(?:\$\d+)?\(memory\d+\.buffer, /g) ?? [];
+    const viaView = bindings.match(/= __polyrouteCopyBytes(?:\$\d+)?\(memory\d+\.buffer, /g) ?? [];
     expect(viaView.length).toBeGreaterThan(0);
-    expect(built.code).not.toMatch(/\bnew Uint8Array\(memory\d+\.buffer\.slice\(/);
+    expect(bindings).not.toMatch(/\bnew Uint8Array\(memory\d+\.buffer\.slice\(/);
   });
 
   it("doesn't record every resource the host creates in a Set that only grows", () => {
-    expect(built.code).toMatch(/\._createdReps = /);
-    expect(built.code).not.toMatch(/_createdReps\.add\(/);
+    expect(bindings).toMatch(/\._createdReps = /);
+    expect(bindings).not.toMatch(/_createdReps\.add\(/);
   });
 
   it("writes each route's core modules to files next to the bundle instead of inlining them", async () => {

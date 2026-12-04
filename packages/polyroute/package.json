@@ -57,7 +57,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@bytecodealliance/jco-transpile": "^0.24.0"
+    "@bytecodealliance/jco-transpile": "^0.24.0",
+    "oxc-minify": "^0.151.0"
   },
   "devDependencies": {
     "@farming-labs/polyroute-wasmtime": "workspace:*",
