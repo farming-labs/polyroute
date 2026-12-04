@@ -406,6 +406,23 @@ The polyglot example's Go slug route, measured in process on an Apple M1 with No
 
 [ADR 0054](docs/decisions/0054-build-go-routes-with-tinygo.md) records the design, and the [performance round](docs/benchmarks/2026-12-01-route-performance-round.md) has the method.
 
+## Cloudflare Workers (experimental)
+
+A Worker can't read files, and workerd refuses to compile WebAssembly from bytes, so a route built the default way can't load its core modules there. With `experimental.coreModules: "import"`, `vite build` imports them instead:
+
+```ts
+polyroute({ experimental: { coreModules: "import" } });
+```
+
+- **The bundler that packages the Worker loads them.** Each route imports `./polyroute/<hash>/<file>.wasm?module`, a file `vite build` writes next to the route's chunk. Wrangler's default module rules and Nitro's Cloudflare presets turn that import into a `WebAssembly.Module`, which Cloudflare compiles when the Worker is uploaded. Node can't load such an import, so this output runs only where one of them packaged it.
+- **A framework can choose it for you.** One that builds for Workers calls `plugin.api.setCoreModules("import")` on the plugin named `polyroute` before the build starts.
+- **[Instances](#instances) belong to an isolate.** Global state lasts across the requests one isolate serves, and Cloudflare starts and evicts isolates as it likes.
+- **[Outbound requests](#outbound-requests) work.** workerd has the WebAssembly Promise Integration they need, and the allowlist applies as on Node.
+- **Size counts against the Worker's limit**, 3 MB compressed on the Free plan and 10 MB on Paid. A Farm.js app's whole Worker directory, compressed with `gzip -9`: 103 KiB with only a TypeScript route, 220 KiB with the Rust prime-counting route, 518 KiB with the Go slug route built by [TinyGo](#tinygo-experimental) without a scheduler, 2.0 MiB with it built by Go, and 6.2 MiB with the Python stats route.
+- **Dev doesn't change.** It carries core modules inline. The option can't be combined with `experimental.workers`, which starts threads from files, or `experimental.runtime: "wasmtime"`; either fails with `INVALID_OPTIONS`.
+
+Checked in workerd through Miniflare 4.20260710.0, with Farm.js 0.2.3's `cloudflare-pages` output: the Rust, Go, TinyGo, and Python example routes answered as they do on Node, and an outbound Rust route reached an allowed host and was refused another. It hasn't run on a deployed Worker yet. [ADR 0055](docs/decisions/0055-import-core-modules-on-cloudflare-workers.md) records the design.
+
 ## How it works
 
 1. The language's toolchain compiles the route to a WebAssembly component:
@@ -539,7 +556,7 @@ So use polyroute when you want to write a route in another language and deploy i
 - Each route bundles its own copy of jco's glue code, about 400 KB before compression.
 - `experimental.runtime: "wasmtime"` builds for the building machine only and has only been measured on macOS arm64. Its earlier measurements predate outbound support.
 - The first build of each language is slow: Rust compiles wstd, and componentize-go downloads itself on first use. Later builds are incremental.
-- Tested on macOS arm64 with Node 24. Windows and Linux run in CI but haven't been verified by hand. Bun, Deno, and Cloudflare Workers are untested; Workers can't compile Wasm from bytes at runtime, so routes won't load there as-is.
+- Tested on macOS arm64 with Node 24. Windows and Linux run in CI but haven't been verified by hand. Bun and Deno are untested. Cloudflare Workers need [`experimental.coreModules: "import"`](#cloudflare-workers-experimental) and have only run in Miniflare.
 
 ## Development
 

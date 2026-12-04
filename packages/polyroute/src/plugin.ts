@@ -86,6 +86,44 @@ export interface ExperimentalOptions {
    * polyroute({ experimental: { tinygo: { scheduler: "none" } } })
    */
   tinygo?: boolean | TinyGoOptions;
+  /**
+   * How a built route loads its core modules. Defaults to `"file"`. See
+   * {@link CoreModuleLoading}.
+   *
+   * @example
+   * polyroute({ experimental: { coreModules: "import" } })
+   */
+  coreModules?: CoreModuleLoading;
+}
+
+/**
+ * How a route built by `vite build` loads its core modules. Dev always carries
+ * them inline.
+ *
+ * - `"file"` (default): the route reads each one from a file next to its chunk
+ *   and compiles it. Needs `node:fs` and a server that deploys those files.
+ * - `"import"`: the route imports each one with a `.wasm?module` import, which
+ *   the bundler that packages the server for its runtime turns into a
+ *   precompiled `WebAssembly.Module`. For Cloudflare Workers, which can't read
+ *   files and refuses to compile WebAssembly from bytes. Nitro's Cloudflare
+ *   presets and Wrangler load such imports; Node can't.
+ */
+export type CoreModuleLoading = "file" | "import";
+
+export const CORE_MODULE_LOADINGS: readonly CoreModuleLoading[] = ["file", "import"];
+
+/**
+ * The plugin's `api`, for frameworks that pick the deployment target. Vite
+ * shares it between plugins as `plugin.api`.
+ */
+export interface PolyrouteApi {
+  /**
+   * Sets {@link ExperimentalOptions.coreModules} for the builds that follow, as
+   * a framework does when it builds for Cloudflare Workers. Call it before the
+   * build loads a route. Throws `INVALID_OPTIONS` for a combination the
+   * options would reject.
+   */
+  setCoreModules(loading: CoreModuleLoading): void;
 }
 
 export interface TinyGoOptions {
@@ -123,6 +161,34 @@ interface ResolvedPolyrouteOptions {
   runtime: Runtime;
   workers: ResolvedWorkerOptions | undefined;
   tinygo: TinyGoBuild | undefined;
+  coreModules: CoreModuleLoading;
+}
+
+function resolveCoreModuleLoading(
+  coreModules: unknown,
+  runtime: Runtime,
+  workers: ResolvedWorkerOptions | undefined,
+): CoreModuleLoading {
+  const loading = coreModules ?? "file";
+  if (!CORE_MODULE_LOADINGS.includes(loading as CoreModuleLoading)) {
+    throw new PolyrouteError(
+      "INVALID_OPTIONS",
+      `\`experimental.coreModules\` must be ${CORE_MODULE_LOADINGS.map((name) => `"${name}"`).join(" or ")}, but it's ${JSON.stringify(coreModules)}.`,
+    );
+  }
+  if (loading === "import" && runtime === "wasmtime") {
+    throw new PolyrouteError(
+      "INVALID_OPTIONS",
+      '`experimental.coreModules: "import"` loads routes for jco, so it can\'t be combined with `experimental.runtime: "wasmtime"`. Remove one of them.',
+    );
+  }
+  if (loading === "import" && workers !== undefined) {
+    throw new PolyrouteError(
+      "INVALID_OPTIONS",
+      '`experimental.coreModules: "import"` is for runtimes without files, and `experimental.workers` starts worker threads from files, so they can\'t be combined. Remove one of them.',
+    );
+  }
+  return loading as CoreModuleLoading;
 }
 
 function resolveWorkerOptions(
@@ -208,7 +274,8 @@ function resolveOptions(options: PolyrouteOptions): ResolvedPolyrouteOptions {
   }
   const workers = resolveWorkerOptions(experimental.workers, runtime);
   const tinygo = resolveTinyGoOptions(experimental.tinygo, runtime);
-  return { instances, outbound, runtime, workers, tinygo };
+  const coreModules = resolveCoreModuleLoading(experimental.coreModules, runtime, workers);
+  return { instances, outbound, runtime, workers, tinygo, coreModules };
 }
 
 const TINYGO_SCHEDULERS = ["asyncify", "none"] as const;
@@ -250,6 +317,10 @@ const RESOLVED_WORKER_ID = `\0${WORKER_ID}`;
 // Stands in for a worker chunk's path until the chunk that starts it renders.
 // Vite renders `import.meta.ROLLUP_FILE_URL_*` as a public URL, not a file.
 const WORKER_FILE_PLACEHOLDER = /(["'`])polyroute-worker-file:([^"'`]+)\1/g;
+// Stands in for a core module's `.wasm?module` import until the chunk that
+// imports it renders, since the build writes the file next to that chunk.
+const CORE_MODULE_ID = "polyroute-core-module:";
+const CORE_MODULE_PLACEHOLDER = /(["'`])polyroute-core-module:([^"'`]+)\1/g;
 const ROUTE_FILE = new RegExp(
   `\\.(?:${LANGUAGES.flatMap((language) => language.extensions.map((extension) => extension.slice(1))).join("|")})(?:\\?.*)?$`,
 );
@@ -292,24 +363,36 @@ const ROUTE_EXPORTS = [
 ];
 
 /**
- * The module a route file compiles to. With `coreModuleFiles`, it loads its
- * core modules from files next to its chunk instead of carrying them inline, so
- * a server bundle doesn't parse every route's WebAssembly when it starts.
+ * Where a route's core modules come from: inline (dev), or, in a build, files
+ * next to its chunk or `.wasm?module` imports of them. See {@link CoreModuleLoading}.
+ */
+type CoreModuleSource = "inline" | CoreModuleLoading;
+
+/**
+ * The module a route file compiles to. Outside `"inline"`, it loads its core
+ * modules from files next to its chunk instead of carrying them inline, so a
+ * server bundle doesn't parse every route's WebAssembly when it starts.
  */
 export function createRouteModule(
   label: string,
   transpiled: TranspiledRoute,
   instances: InstanceMode,
   limits: InstanceLimits = {},
-  coreModuleFiles = false,
+  coreModules: CoreModuleSource = "inline",
   outbound?: OutboundOptions,
 ): string {
   return [
     `import { createWasiHttpHandler } from ${JSON.stringify(RUNTIME_ID)};`,
     `import { instantiate } from ${JSON.stringify(`${BINDINGS_ID}${transpiled.key}.js`)};`,
+    ...(coreModules === "import"
+      ? Object.keys(transpiled.coreModules).map(
+          (name, index) =>
+            `import core${index} from ${JSON.stringify(`${CORE_MODULE_ID}${transpiled.key}/${name}`)};`,
+        )
+      : []),
     "",
     "const route = createWasiHttpHandler({",
-    ...handlerOptionLines(label, transpiled, instances, limits, coreModuleFiles, outbound),
+    ...handlerOptionLines(label, transpiled, instances, limits, coreModules, outbound),
     "});",
     "",
     ...ROUTE_EXPORTS,
@@ -321,13 +404,16 @@ function handlerOptionLines(
   transpiled: TranspiledRoute,
   instances: InstanceMode,
   limits: InstanceLimits,
-  coreModuleFiles: boolean,
+  coreModuleSource: CoreModuleSource,
   outbound: OutboundOptions | undefined,
 ): string[] {
-  const coreModules = Object.entries(transpiled.coreModules).map(([name, encoded]) => {
-    const source = coreModuleFiles
-      ? `new URL(${JSON.stringify(`./${coreModuleFile(transpiled.key, name)}`)}, import.meta.url)`
-      : JSON.stringify(encoded);
+  const coreModules = Object.entries(transpiled.coreModules).map(([name, encoded], index) => {
+    const source =
+      coreModuleSource === "import"
+        ? `core${index}`
+        : coreModuleSource === "file"
+          ? `new URL(${JSON.stringify(`./${coreModuleFile(transpiled.key, name)}`)}, import.meta.url)`
+          : JSON.stringify(encoded);
     return `    ${JSON.stringify(name)}: ${source},`;
   });
   return [
@@ -358,7 +444,7 @@ export function createWorkerEntryModule(
     `import { instantiate } from ${JSON.stringify(`${BINDINGS_ID}${transpiled.key}.js`)};`,
     "",
     "serveRouteWorker({",
-    ...handlerOptionLines(label, transpiled, instances, limits, true, outbound),
+    ...handlerOptionLines(label, transpiled, instances, limits, "file", outbound),
     "});",
     "",
   ].join("\n");
@@ -431,7 +517,13 @@ export function createWasmtimeRouteModule(
  * web-standard fetch handler.
  */
 export function polyroute(options: PolyrouteOptions = {}): Plugin {
-  const { instances, outbound, runtime, workers, tinygo } = resolveOptions(options);
+  const { instances, outbound, runtime, workers, tinygo, ...resolved } = resolveOptions(options);
+  let { coreModules } = resolved;
+  const api: PolyrouteApi = {
+    setCoreModules(loading) {
+      coreModules = resolveCoreModuleLoading(loading, runtime, workers);
+    },
+  };
   let config: ResolvedConfig;
   const bindings = new Map<string, string>();
   // Worker entry modules by ID.
@@ -443,6 +535,7 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
   return {
     name: "polyroute",
     enforce: "pre",
+    api,
 
     configResolved(resolved) {
       config = resolved;
@@ -483,9 +576,13 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
         id: [
           /^@farming-labs\/polyroute\/runtime(?:\/wasmtime|\/workers)?$/,
           /^virtual:polyroute\//,
+          /^polyroute-core-module:/,
         ],
       },
       handler(id) {
+        // Left to the bundler that packages the server, once `renderChunk`
+        // points it at the file next to the chunk.
+        if (id.startsWith(CORE_MODULE_ID)) return { id, external: true };
         if (id === RUNTIME_ID) return runtimeEntry("index");
         if (id === WASMTIME_RUNTIME_ID) return runtimeEntry("wasmtime");
         if (id === WORKERS_RUNTIME_ID) return runtimeEntry("workers");
@@ -573,9 +670,9 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
             transpiled.outbound ? outbound : undefined,
           );
         }
-        const coreModuleFiles = config.command === "build";
+        const isBuild = config.command === "build";
         if (
-          coreModuleFiles &&
+          isBuild &&
           workers !== undefined &&
           (workers.routes === undefined || workers.routes.has(label))
         ) {
@@ -599,19 +696,28 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
           const reference = this.emitFile({ type: "chunk", id: workerId, name: workerName });
           return createWorkerPoolModule(label, reference, workers.threads);
         }
-        if (coreModuleFiles) builtRoutes.set(id, transpiled);
+        if (isBuild) builtRoutes.set(id, transpiled);
         return createRouteModule(
           label,
           transpiled,
           instances,
           language,
-          coreModuleFiles,
+          isBuild ? coreModules : "inline",
           transpiled.outbound ? outbound : undefined,
         );
       },
     },
 
     renderChunk(code, chunk) {
+      if (code.includes(CORE_MODULE_ID)) {
+        // `generateBundle` writes the file next to this chunk.
+        code = code.replace(
+          CORE_MODULE_PLACEHOLDER,
+          (_match, quote: string, file: string) =>
+            `${quote}./${coreModuleFile(path.posix.dirname(file), path.posix.basename(file))}?module${quote}`,
+        );
+        if (!code.includes("polyroute-worker-file:")) return code;
+      }
       if (!code.includes("polyroute-worker-file:")) return null;
       const dir = path.posix.dirname(chunk.fileName);
       return code.replace(WORKER_FILE_PLACEHOLDER, (_match, quote: string, reference: string) => {
