@@ -421,7 +421,7 @@ polyroute({ experimental: { coreModules: "import" } });
 - **Size counts against the Worker's limit**, 3 MB compressed on the Free plan and 10 MB on Paid. A Farm.js app's whole Worker directory, compressed with `gzip -9`: 103 KiB with only a TypeScript route, 220 KiB with the Rust prime-counting route, 518 KiB with the Go slug route built by [TinyGo](#tinygo-experimental) without a scheduler, 2.0 MiB with it built by Go, and 6.2 MiB with the Python stats route.
 - **Dev doesn't change.** It carries core modules inline. The option can't be combined with `experimental.workers`, which starts threads from files, or `experimental.runtime: "wasmtime"`; either fails with `INVALID_OPTIONS`.
 
-Checked in workerd through Miniflare 4.20260710.0, with Farm.js 0.2.3's `cloudflare-pages` output: the Rust, Go, TinyGo, and Python example routes answered as they do on Node, and an outbound Rust route reached an allowed host and was refused another. It hasn't run on a deployed Worker yet. [ADR 0055](docs/decisions/0055-import-core-modules-on-cloudflare-workers.md) records the design.
+Checked in workerd through Miniflare 4.20260710.0, with Farm.js 0.2.3's `cloudflare-pages` output: the Rust, Go, TinyGo, and Python example routes answered as they do on Node, and an outbound Rust route reached an allowed host and was refused another. Deployed to Cloudflare with Wrangler 4.171.0 and Farm.js's `cloudflare-module` preset, a Worker with a TypeScript route and the Rust, TinyGo, and Python example routes started in under 10 ms and answered every route. From one client, including the network, the TypeScript, Rust, and TinyGo routes took 72 to 272 ms. The Python route took 1.05 s on its first request, which instantiates its 11 MB uncompressed core module in that isolate, and 0.16 to 0.71 s on the four after it; the test didn't record which isolate served each request. [ADR 0055](docs/decisions/0055-import-core-modules-on-cloudflare-workers.md) records the design.
 
 ## How it works
 
@@ -556,7 +556,7 @@ So use polyroute when you want to write a route in another language and deploy i
 - Each route bundles its own copy of jco's glue code, about 400 KB before compression.
 - `experimental.runtime: "wasmtime"` builds for the building machine only and has only been measured on macOS arm64. Its earlier measurements predate outbound support.
 - The first build of each language is slow: Rust compiles wstd, and componentize-go downloads itself on first use. Later builds are incremental.
-- Tested on macOS arm64 with Node 24. Windows and Linux run in CI but haven't been verified by hand. Bun and Deno are untested. Cloudflare Workers need [`experimental.coreModules: "import"`](#cloudflare-workers-experimental) and have only run in Miniflare.
+- Tested on macOS arm64 with Node 24. Windows and Linux run in CI but haven't been verified by hand. Bun and Deno are untested. Cloudflare Workers need [`experimental.coreModules: "import"`](#cloudflare-workers-experimental).
 
 ## Development
 

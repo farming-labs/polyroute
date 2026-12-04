@@ -41,4 +41,4 @@ polyroute({ experimental: { coreModules: "import" } });
 
 - Rust and TinyGo routes fit a Free plan Worker; a Go route built by Go and a Python route need the Paid plan, and the Python route takes most of its limit.
 - An isolate's instances keep state only for the requests that isolate serves, and Cloudflare decides how long it lives.
-- The option hasn't run on a deployed Worker, only in workerd through Miniflare.
+- On a deployed Worker (Wrangler 4.171.0, Farm.js `cloudflare-module` output from Farm.js `main` at 075aee9b6, Polyroute 0.1.0-beta.5), the TypeScript, Rust, TinyGo, and Python routes answered, and the Worker started in under 10 ms. The Python route's first request took 1.05 s, which instantiates its 11 MB uncompressed core module in that isolate, and the four after it 0.16 to 0.71 s (the test didn't record which isolate served each), against 72 to 272 ms for the others, from one client including the network.
