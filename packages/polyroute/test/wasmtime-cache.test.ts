@@ -5,6 +5,7 @@ import path from "node:path";
 import { loadAddon } from "@farming-labs/polyroute-wasmtime";
 import { expect, it } from "vitest";
 import { precompileRoute } from "../src/wasmtime.js";
+import { writeOldCacheEntry } from "./helpers.js";
 
 // Format 1 was tuned to the compiling machine's CPU. Format 2 carried an
 // address map and a symbol table, and engines that load without them reject it.
@@ -48,6 +49,19 @@ it("precompiles one component for several routes at once into an empty cache", a
     expect(results.every((result) => result.file === file)).toBe(true);
     expect(await readdir(path.dirname(file))).toEqual([path.basename(file)]);
     expect(await readFile(file)).toEqual(Buffer.from(loadAddon().precompile(component)));
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+it("removes the least recently used machine code once the cache passes its limit", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "polyroute-cwasm-limit-"));
+  try {
+    const old = path.join(directory, "cwasm", `${"0".repeat(32)}.cwasm`);
+    await writeOldCacheEntry(old);
+    const component = new Uint8Array([0, 97, 115, 109, 13, 0, 1, 0]);
+    const { file } = await precompileRoute(component, "empty component", directory);
+    expect(await readdir(path.dirname(file))).toEqual([path.basename(file)]);
   } finally {
     await rm(directory, { recursive: true });
   }

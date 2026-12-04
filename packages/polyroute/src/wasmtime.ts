@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { access, mkdir, readFile } from "node:fs/promises";
+import { access, mkdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { pruneCache, useCacheEntry } from "./cache.js";
 import { PolyrouteError } from "./errors.js";
 import { writeFileAtomically } from "./rename.js";
 
@@ -79,8 +80,11 @@ export async function precompileRoute(
     .digest("hex")
     .slice(0, 32);
   const file = path.join(cacheDir, "cwasm", `${key}.cwasm`);
-  const cached = await readFile(file).catch(() => undefined);
-  if (cached === undefined) {
+  const cached = await stat(file).then(
+    (stats) => stats.isFile(),
+    () => false,
+  );
+  if (!cached) {
     let compiled: Uint8Array;
     try {
       compiled = addon.precompile(wasm);
@@ -94,5 +98,8 @@ export async function precompileRoute(
     await mkdir(path.dirname(file), { recursive: true });
     await writeFileAtomically(file, compiled);
   }
+  // The build reads the file again when it writes its output.
+  await useCacheEntry(file, label);
+  if (!cached) await pruneCache(path.dirname(file), ".cwasm");
   return { key, target, file, addonFile: addonPath };
 }

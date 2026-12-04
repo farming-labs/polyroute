@@ -4,6 +4,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { transpileBytes } from "@bytecodealliance/jco-transpile";
+import { pruneCache, useCacheEntry } from "./cache.js";
 import { PolyrouteError } from "./errors.js";
 import { writeFileAtomically } from "./rename.js";
 import {
@@ -103,8 +104,12 @@ export async function transpileRoute(
     .slice(0, 32);
   const cacheFile = path.join(cacheDir, "transpiled", `${key}.json`);
 
+  const cacheEntryRoute = `${label} (${runtime})`;
   const cached = await readFile(cacheFile, "utf8").catch(() => undefined);
-  if (cached !== undefined) return { key, ...(JSON.parse(cached) as Omit<TranspiledRoute, "key">) };
+  if (cached !== undefined) {
+    await useCacheEntry(cacheFile, cacheEntryRoute);
+    return { key, ...(JSON.parse(cached) as Omit<TranspiledRoute, "key">) };
+  }
 
   let result: Awaited<ReturnType<typeof transpileBytes>>;
   let outbound = false;
@@ -158,6 +163,8 @@ export async function transpileRoute(
   const entry = { bindings, coreModules, outbound };
   await mkdir(path.dirname(cacheFile), { recursive: true });
   await writeFileAtomically(cacheFile, JSON.stringify(entry));
+  await useCacheEntry(cacheFile, cacheEntryRoute);
+  await pruneCache(path.dirname(cacheFile), ".json");
   return { key, ...entry };
 }
 
