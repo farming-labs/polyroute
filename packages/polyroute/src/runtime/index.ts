@@ -66,10 +66,11 @@ export interface WasiHttpHandlerOptions {
   instantiate: InstantiateRoute;
   /**
    * Core Wasm modules of the transpiled component, keyed by file name. Each is
-   * either the module's bytes, base64-encoded, or the `file:` URL of a file the
-   * build wrote next to the bundle.
+   * the module's bytes, base64-encoded; the `file:` URL of a file the build
+   * wrote next to the bundle; or a `WebAssembly.Module` the bundle imported,
+   * for runtimes that refuse to compile WebAssembly from bytes.
    */
-  coreModules: Readonly<Record<string, string | URL>>;
+  coreModules: Readonly<Record<string, string | URL | WebAssembly.Module>>;
   /** Defaults to `"reuse"`. */
   instances?: InstanceMode;
   /**
@@ -232,9 +233,11 @@ export function createWasiHttpHandler(options: WasiHttpHandlerOptions): WasiHttp
         );
       }
       const pending =
-        typeof source === "string"
-          ? compile(decodeBase64(source))
-          : readCoreModuleFile(route, path, source).then(compile);
+        source instanceof WebAssembly.Module
+          ? Promise.resolve(source)
+          : typeof source === "string"
+            ? compile(decodeBase64(source))
+            : readCoreModuleFile(route, path, source).then(compile);
       compiled.set(path, pending);
       // A failed read or compile isn't kept, so the next request tries again.
       pending.catch(() => {

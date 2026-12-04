@@ -1,10 +1,14 @@
 import { fork } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-/** Owns loaded native libraries until close() waits for the process to exit. */
-export function createRouteProcess() {
+/**
+ * Owns loaded native libraries until close() waits for the process to exit.
+ * `preload` is a module the process imports before any route, such as one that
+ * registers module hooks.
+ */
+export function createRouteProcess({ preload } = {}) {
   const child = fork(fileURLToPath(new URL("./route-process-child.mjs", import.meta.url)), [], {
-    execArgv: [],
+    execArgv: preload === undefined ? [] : ["--import", pathToFileURL(preload).href],
     serialization: "advanced",
     stdio: ["ignore", "inherit", "inherit", "ipc"],
   });

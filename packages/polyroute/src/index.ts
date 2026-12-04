@@ -1,6 +1,8 @@
 export {
   polyroute,
+  type CoreModuleLoading,
   type ExperimentalOptions,
+  type PolyrouteApi,
   type PolyrouteOptions,
   type Runtime,
   type TinyGoOptions,
