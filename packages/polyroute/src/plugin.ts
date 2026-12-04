@@ -6,6 +6,7 @@ import type { Plugin, ResolvedConfig } from "vite";
 import { PolyrouteError } from "./errors.js";
 import { LANGUAGES, findLanguage } from "./languages/index.js";
 import type { Language, TinyGoBuild } from "./languages/types.js";
+import { minifyBindings } from "./minify.js";
 import { INSTANCE_MODES, type InstanceMode } from "./runtime/index.js";
 import { createOutboundPolicy, type OutboundOptions } from "./runtime/outbound.js";
 import { transpileRoute, type TranspiledRoute } from "./transpile.js";
@@ -525,7 +526,8 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
     },
   };
   let config: ResolvedConfig;
-  const bindings = new Map<string, string>();
+  // Each route's bindings by transpile key, with the label of a route that uses them.
+  const bindings = new Map<string, { code: string; label: string }>();
   // Worker entry modules by ID.
   const workerEntries = new Map<string, string>();
   // Route modules a build loads, by module ID, so their core modules can be
@@ -595,14 +597,16 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
       async handler(id) {
         if (id.startsWith(RESOLVED_BINDINGS_ID)) {
           const key = id.slice(RESOLVED_BINDINGS_ID.length).replace(/\.js$/, "");
-          const code = bindings.get(key);
-          if (code === undefined) {
+          const entry = bindings.get(key);
+          if (entry === undefined) {
             throw new PolyrouteError(
               "BUILD_FAILED",
               `polyroute has no bindings for \`${key}\`. Import the route file itself, not its generated bindings.`,
             );
           }
-          return code;
+          // Minifying halves the size of jco's bindings. Dev serves them as they
+          // are, so they stay readable while debugging.
+          return config.command === "build" ? minifyBindings(entry.code, entry.label) : entry.code;
         }
         if (id.startsWith(RESOLVED_WORKER_ID)) {
           const code = workerEntries.get(id);
@@ -654,7 +658,7 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
             `\`${label}\` sends HTTP requests (it imports \`wasi:http/outgoing-handler\`), and polyroute allows none by default. List the hosts routes may call, for example \`polyroute({ outbound: { allow: ["api.example.com"] } })\`.`,
           );
         }
-        bindings.set(transpiled.key, transpiled.bindings);
+        bindings.set(transpiled.key, { code: transpiled.bindings, label });
         config.logger.info(
           `polyroute: built ${label} (${(wasm.byteLength / 1024).toFixed(0)} KiB) in ${Math.round(performance.now() - started)} ms`,
           { timestamp: true },

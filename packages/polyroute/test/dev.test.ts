@@ -83,6 +83,18 @@ async function loadPythonRoute(): Promise<WasiHttpRoute> {
   return module.default;
 }
 
+it("serves each route's bindings unminified, so they stay readable", async () => {
+  await loadRoute();
+  const bindings = [...server.environments.ssr.moduleGraph.idToModuleMap.values()].filter(
+    (module) => module.id?.startsWith("\0virtual:polyroute/bindings/"),
+  );
+  expect(bindings.length).toBeGreaterThan(0);
+  for (const module of bindings) {
+    // A local of jco's `instantiate`, which `vite build` renames.
+    expect(module.transformResult?.code).toMatch(/\b_jcoTaskCompatImportContext\b/);
+  }
+});
+
 it("rebuilds a Rust route after a local Cargo path dependency changes", async () => {
   const request = new Request("http://localhost/api/nested");
   const routeId = "/api/nested/route.rs";

@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { WasiHttpRoute } from "../src/runtime/index.js";
-import { buildServerEntry, fixturesDir } from "./helpers.js";
+import { buildServerEntry, fixturesDir, transpiledBindings } from "./helpers.js";
 import { createRouteProcess } from "./route-process.mjs";
 
 const jspi = typeof (WebAssembly as { Suspending?: unknown }).Suspending === "function";
@@ -24,7 +24,6 @@ describe.each(["jco", "wasmtime"] as const)("%s outbound runtime", (runtime) => 
   const canSend = runtime === "wasmtime" || jspi;
   const server = runtime === "wasmtime" ? createRouteProcess() : undefined;
   let outDir: string;
-  let code: string;
   let routes: OutboundEntry;
   let upstream: http.Server;
   let base: string;
@@ -104,7 +103,6 @@ describe.each(["jco", "wasmtime"] as const)("%s outbound runtime", (runtime) => 
         experimental: { runtime },
       },
     );
-    code = built.code;
     routes = (await (server === undefined
       ? import(pathToFileURL(built.file).href)
       : server.load(built.file))) as OutboundEntry;
@@ -122,7 +120,13 @@ describe.each(["jco", "wasmtime"] as const)("%s outbound runtime", (runtime) => 
   });
 
   describe.runIf(runtime === "jco")("production build of routes that send requests", () => {
-    it("calls every host import that can't suspend without jco's async task bookkeeping", () => {
+    it("calls every host import that can't suspend without jco's async task bookkeeping", async () => {
+      // The routes `outbound-entry.ts` exports, before `vite build` minifies them.
+      const code = await transpiledBindings([
+        "outbound/route.rs",
+        "go/outbound/route.go",
+        "python/outbound/route.py",
+      ]);
       const trampolines = code.match(/\b_trampoline\d+\.fnName = "/g) ?? [];
       const suspending = code.match(/\b_trampoline\d+\.manuallyAsync = !0;/g) ?? [];
       const direct =

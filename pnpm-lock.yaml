@@ -36,6 +36,9 @@ importers:
       '@bytecodealliance/jco-transpile':
         specifier: ^0.24.0
         version: 0.24.0
+      oxc-minify:
+        specifier: ^0.151.0
+        version: 0.151.0
     devDependencies:
       '@farming-labs/polyroute-wasmtime':
         specifier: workspace:*
