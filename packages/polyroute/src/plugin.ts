@@ -7,6 +7,7 @@ import { PolyrouteError } from "./errors.js";
 import { LANGUAGES, findLanguage } from "./languages/index.js";
 import type { Language, TinyGoBuild } from "./languages/types.js";
 import { minifyBindings } from "./minify.js";
+import { shareDeclarations } from "./shared-declarations.js";
 import { INSTANCE_MODES, type InstanceMode } from "./runtime/index.js";
 import { createOutboundPolicy, type OutboundOptions } from "./runtime/outbound.js";
 import { transpileRoute, type TranspiledRoute } from "./transpile.js";
@@ -313,6 +314,8 @@ const WASMTIME_RUNTIME_ID = "@farming-labs/polyroute/runtime/wasmtime";
 const WORKERS_RUNTIME_ID = "@farming-labs/polyroute/runtime/workers";
 const BINDINGS_ID = "virtual:polyroute/bindings/";
 const RESOLVED_BINDINGS_ID = `\0${BINDINGS_ID}`;
+const SHARED_ID = "virtual:polyroute/shared/";
+const RESOLVED_SHARED_ID = `\0${SHARED_ID}`;
 const WORKER_ID = "virtual:polyroute/worker/";
 const RESOLVED_WORKER_ID = `\0${WORKER_ID}`;
 // Stands in for a worker chunk's path until the chunk that starts it renders.
@@ -528,6 +531,8 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
   let config: ResolvedConfig;
   // Each route's bindings by transpile key, with the label of a route that uses them.
   const bindings = new Map<string, { code: string; label: string }>();
+  // Declarations a build's routes share, by key, with the label of a route that uses them.
+  const sharedModules = new Map<string, { code: string; label: string }>();
   // Worker entry modules by ID.
   const workerEntries = new Map<string, string>();
   // Route modules a build loads, by module ID, so their core modules can be
@@ -604,9 +609,31 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
               `polyroute has no bindings for \`${key}\`. Import the route file itself, not its generated bindings.`,
             );
           }
-          // Minifying halves the size of jco's bindings. Dev serves them as they
-          // are, so they stay readable while debugging.
-          return config.command === "build" ? minifyBindings(entry.code, entry.label) : entry.code;
+          // Dev serves the bindings as they are, so they stay readable while
+          // debugging. A build moves the runtime code every route embeds into
+          // modules the routes share, and minifies the rest, which halves it.
+          if (config.command !== "build") return entry.code;
+          const { code, modules } = shareDeclarations(
+            entry.code,
+            entry.label,
+            (key) => `${SHARED_ID}${key}.js`,
+          );
+          for (const [key, shared] of modules) {
+            if (sharedModules.has(key)) continue;
+            sharedModules.set(key, { code: shared, label: entry.label });
+          }
+          return minifyBindings(code, entry.label);
+        }
+        if (id.startsWith(RESOLVED_SHARED_ID)) {
+          const key = id.slice(RESOLVED_SHARED_ID.length).replace(/\.js$/, "");
+          const entry = sharedModules.get(key);
+          if (entry === undefined) {
+            throw new PolyrouteError(
+              "BUILD_FAILED",
+              `polyroute has no shared module \`${key}\`. Import the route file itself, not its generated modules.`,
+            );
+          }
+          return minifyBindings(entry.code, entry.label);
         }
         if (id.startsWith(RESOLVED_WORKER_ID)) {
           const code = workerEntries.get(id);
