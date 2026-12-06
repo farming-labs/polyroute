@@ -120,13 +120,20 @@ describe.each(["jco", "wasmtime"] as const)("%s outbound runtime", (runtime) => 
   });
 
   describe.runIf(runtime === "jco")("production build of routes that send requests", () => {
-    it("calls every host import that can't suspend without jco's async task bookkeeping", async () => {
+    let code: string;
+
+    // componentize-py's output differs between builds, so this builds and
+    // transpiles the Python route again instead of reading the build's cache.
+    beforeAll(async () => {
       // The routes `outbound-entry.ts` exports, before `vite build` minifies them.
-      const code = await transpiledBindings([
+      code = await transpiledBindings([
         "outbound/route.rs",
         "go/outbound/route.go",
         "python/outbound/route.py",
       ]);
+    });
+
+    it("calls every host import that can't suspend without jco's async task bookkeeping", () => {
       const trampolines = code.match(/\b_trampoline\d+\.fnName = "/g) ?? [];
       const suspending = code.match(/\b_trampoline\d+\.manuallyAsync = !0;/g) ?? [];
       const direct =
