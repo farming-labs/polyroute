@@ -80,19 +80,27 @@ export async function transpiledBindings(labels: readonly string[]): Promise<str
   const routeCache = path.join(cacheDir, "polyroute");
   const bindings = await Promise.all(
     labels.map(async (label) => {
-      const routeFile = path.join(fixturesDir, label);
-      const language = findLanguage(routeFile);
-      if (language === undefined) throw new Error(`No language builds ${label}.`);
-      const { wasm } = await language.build({
-        root: fixturesDir,
-        routeFile,
-        label,
-        cacheDir: routeCache,
-      });
-      return (await transpileRoute(wasm, label, routeCache, language.handlerHint)).bindings;
+      const { wasm, handlerHint } = await buildRoute(label);
+      return (await transpileRoute(wasm, label, routeCache, handlerHint)).bindings;
     }),
   );
   return bindings.join("\n");
+}
+
+/** A fixture route's component, built with the cache the tests share. */
+export async function buildRoute(
+  label: string,
+): Promise<{ wasm: Uint8Array; handlerHint: string }> {
+  const routeFile = path.join(fixturesDir, label);
+  const language = findLanguage(routeFile);
+  if (language === undefined) throw new Error(`No language builds ${label}.`);
+  const { wasm } = await language.build({
+    root: fixturesDir,
+    routeFile,
+    label,
+    cacheDir: path.join(cacheDir, "polyroute"),
+  });
+  return { wasm, handlerHint: language.handlerHint };
 }
 
 export async function buildClientEntry(entry: string, outDir: string): Promise<void> {
