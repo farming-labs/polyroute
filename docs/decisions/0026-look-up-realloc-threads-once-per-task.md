@@ -1,6 +1,6 @@
 # 0026: Look up the guest's thread once per task when calling its realloc
 
-Status: accepted, 2026-11-28.
+Status: superseded by [ADR 0059](0059-transpile-with-jco-0-25.md), 2026-12-06. jco 0.25 no longer looks the thread up in each realloc call, and the rewrite is removed.
 
 ## Context
 

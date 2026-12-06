@@ -91,7 +91,7 @@ it("serves each route's bindings unminified, so they stay readable", async () =>
   expect(bindings.length).toBeGreaterThan(0);
   for (const module of bindings) {
     // A local of jco's `instantiate`, which `vite build` renames.
-    expect(module.transformResult?.code).toMatch(/\b_jcoTaskCompatImportContext\b/);
+    expect(module.transformResult?.code).toMatch(/\b_jcoDataViewCacheContext\b/);
   }
 });
 

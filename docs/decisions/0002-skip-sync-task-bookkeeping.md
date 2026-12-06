@@ -1,6 +1,6 @@
 # 0002: Call synchronous host imports without jco's task bookkeeping
 
-Status: accepted, 2026-11-16
+Status: accepted, 2026-11-16. Since [ADR 0059](0059-transpile-with-jco-0-25.md) it applies only to routes that send requests: jco 0.25's sync fast path covers the rest.
 
 ## Context
 
