@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { polyroute } from "../src/index.js";
 import { GO_REQUESTS_PER_INSTANCE } from "../src/languages/go.js";
 import type { WasiHttpRoute } from "../src/runtime/index.js";
-import { buildServerEntry, fixturesDir, type BuiltEntry } from "./helpers.js";
+import { BUILD_TIMEOUT_MS, buildServerEntry, fixturesDir, type BuiltEntry } from "./helpers.js";
 import { createRouteProcess } from "./route-process.mjs";
 
 // The same fixtures as build.test.ts, built with `experimental.runtime:
@@ -357,11 +357,28 @@ describe("failing closed", () => {
     expect(await count(counter)).toBe(1);
   });
 
-  it("denies outbound imports unless an allowlist is configured", async () => {
-    await expect(
-      buildServerEntry("outbound-entry.ts", path.join(outDir, "outbound"), fixturesDir, wasmtime),
-    ).rejects.toThrow("polyroute allows none by default");
-  });
+  it(
+    "denies outbound imports unless an allowlist is configured",
+    { timeout: BUILD_TIMEOUT_MS },
+    async () => {
+      // Rolldown reports the Rust, Go, and Python routes' errors together.
+      const failure = buildServerEntry(
+        "outbound-entry.ts",
+        path.join(outDir, "outbound"),
+        fixturesDir,
+        wasmtime,
+      );
+      for (const label of [
+        "outbound/route.rs",
+        "go/outbound/route.go",
+        "python/outbound/route.py",
+      ]) {
+        await expect(failure).rejects.toThrow(
+          `PolyrouteError: \`${label}\` sends HTTP requests (it imports \`wasi:http/outgoing-handler\`), and polyroute allows none by default.`,
+        );
+      }
+    },
+  );
 
   it("rejects an `experimental.runtime` value it doesn't know, naming the accepted ones", () => {
     expect(() => polyroute({ experimental: { runtime: "v8" as never } })).toThrow(

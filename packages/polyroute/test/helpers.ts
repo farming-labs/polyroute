@@ -15,6 +15,12 @@ export const cacheDir = fileURLToPath(
   new URL("../node_modules/.cache/polyroute-test/", import.meta.url),
 );
 
+/**
+ * The time limit for a test whose subject is a build, as vitest.config.ts sets
+ * for hooks. Building the Python route alone takes about 8 s.
+ */
+export const BUILD_TIMEOUT_MS = 300_000;
+
 export interface BuiltEntry {
   file: string;
   code: string;
