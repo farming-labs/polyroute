@@ -14,14 +14,12 @@ import {
   isSupportedVersion,
   parseInterfaceName,
 } from "./interfaces.js";
-import { copyByteListsThroughViews } from "./byte-lists.js";
 import { copyFieldEntriesInOnePass } from "./field-entries.js";
-import { cacheReallocThreadLookup } from "./realloc-calls.js";
 import { skipSyncTaskBookkeeping } from "./sync-imports.js";
 import type { Runtime } from "./plugin.js";
 
 /** Bump when the cached output format or the codegen contract changes. */
-const CACHE_FORMAT = 11;
+const CACHE_FORMAT = 14;
 
 // A route that sends outbound requests waits for responses in these imports.
 // JSPI lets them return a promise: V8 suspends the guest's stack, and resumes
@@ -33,16 +31,11 @@ const SUSPENDING_EXPORTS = [`${HTTP_HANDLER_INTERFACE}#handle`];
 // engines, and bundlers warn that they can't preserve it.
 const COMPONENT_DIRECTIVE = /^\s*["']use components["'];?[ \t]*\r?\n?/;
 
-// jco's runtime checks this before each of the debug logs it makes on every
-// call between the host and the guest. Reading `process.env` is a native call
-// in Node, so the bindings read it once, when the route's module loads.
-const JCO_DEBUG_READ = "globalThis?.process?.env?.JCO_DEBUG";
-const JCO_DEBUG_FLAG = "__polyrouteJcoDebug";
-
-function readJcoDebugOnce(bindings: string): string {
-  if (!bindings.includes(JCO_DEBUG_READ)) return bindings;
-  const body = bindings.replaceAll(JCO_DEBUG_READ, JCO_DEBUG_FLAG);
-  return `const ${JCO_DEBUG_FLAG} = Boolean(${JCO_DEBUG_READ});\n${body}`;
+// jco's default runtime leaves its debug logs out of the bindings. A route
+// transpiled while `JCO_DEBUG` is set keeps them, and logs them when an
+// instance is created while it's set.
+function runtimeProfile(): "checked" | "debug" {
+  return process.env.JCO_DEBUG ? "debug" : "checked";
 }
 
 // jco adds the rep of every resource it hands the guest to a Set on that
@@ -54,7 +47,7 @@ function readJcoDebugOnce(bindings: string): string {
 // skip the `add` when the Sets have no other use.
 const CREATED_REPS = /\b_createdReps\b/g;
 const CREATED_REPS_TABLE = /\b\w+\._createdReps = new Set\(\);/g;
-const CREATED_REPS_ADD = "\ttable._createdReps.add(rep);\n";
+const CREATED_REPS_ADD = "\ttrackRep && table._createdReps.add(rep);\n";
 
 function skipCreatedRepsSet(bindings: string): string {
   const uses = bindings.match(CREATED_REPS)?.length ?? 0;
@@ -62,6 +55,29 @@ function skipCreatedRepsSet(bindings: string): string {
   const adds = bindings.split(CREATED_REPS_ADD).length - 1;
   if (adds !== 1 || uses !== tables + 1) return bindings;
   return bindings.replace(CREATED_REPS_ADD, "");
+}
+
+// jco's runtime resumes a call that JSPI suspended, such as a route waiting for
+// an outbound response, on the next macrotask, and it makes a new
+// `MessageChannel` to get there every time. A request to the example's relay
+// route takes 14% more instructions that way than with `setImmediate`, which
+// also runs its callback on a later turn of the event loop. Where there's no
+// `setImmediate`, jco's code runs as before.
+const NEXT_MACROTASK =
+  'function $cm$onNextMacrotask(callback) {\n\tif (typeof MessageChannel == "function") {\n';
+const NEXT_MACROTASK_IMMEDIATE = [
+  "function $cm$onNextMacrotask(callback) {",
+  '\tif (typeof setImmediate == "function") {',
+  "\t\tlet immediate = setImmediate(callback);",
+  "\t\treturn () => clearImmediate(immediate);",
+  "\t}",
+  '\tif (typeof MessageChannel == "function") {',
+  "",
+].join("\n");
+
+function scheduleMacrotasksWithSetImmediate(bindings: string): string {
+  if (bindings.split(NEXT_MACROTASK).length - 1 !== 1) return bindings;
+  return bindings.replace(NEXT_MACROTASK, () => NEXT_MACROTASK_IMMEDIATE);
 }
 
 export interface TranspiledRoute {
@@ -97,8 +113,9 @@ export async function transpileRoute(
   handlerHint: string,
   runtime: Runtime = "jco",
 ): Promise<TranspiledRoute> {
+  const profile = runtimeProfile();
   const key = createHash("sha256")
-    .update(`${CACHE_FORMAT}\0${getTranspilerVersion()}\0${runtime}\0`)
+    .update(`${CACHE_FORMAT}\0${getTranspilerVersion()}\0${runtime}\0${profile}\0`)
     .update(wasm)
     .digest("hex")
     .slice(0, 32);
@@ -118,6 +135,8 @@ export async function transpileRoute(
       name: "route",
       instantiation: "async",
       emitTypescriptDeclarations: false,
+      perfSyncFastPath: true,
+      runtimeProfile: profile,
     } as const;
     result = await transpileBytes(wasm, options);
     // jco reports a component's imports only after transpiling it, so a route
@@ -149,11 +168,10 @@ export async function transpileRoute(
   const coreModules: Record<string, string> = {};
   for (const [name, bytes] of Object.entries(result.files)) {
     if (name === "route.js") {
-      const source = readJcoDebugOnce(decoder.decode(bytes).replace(COMPONENT_DIRECTIVE, ""));
+      const source = decoder.decode(bytes).replace(COMPONENT_DIRECTIVE, "");
       const direct = skipSyncTaskBookkeeping(source).bindings;
-      const reallocs = cacheReallocThreadLookup(direct).bindings;
-      const entries = copyFieldEntriesInOnePass(reallocs).bindings;
-      bindings = skipCreatedRepsSet(copyByteListsThroughViews(entries).bindings);
+      const entries = copyFieldEntriesInOnePass(direct).bindings;
+      bindings = scheduleMacrotasksWithSetImmediate(skipCreatedRepsSet(entries));
     } else if (name.endsWith(".wasm")) coreModules[name] = Buffer.from(bytes).toString("base64");
   }
   if (bindings === undefined) {

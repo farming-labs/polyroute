@@ -95,60 +95,45 @@ describe("production build", () => {
 
   it("minifies each route's bindings and keeps their function and class names", () => {
     // A local of jco's `instantiate`, which minifying renames.
-    expect(bindings).toMatch(/\b_jcoTaskCompatImportContext\b/);
-    expect(built.code).not.toMatch(/\b_jcoTaskCompatImportContext\b/);
+    expect(bindings).toMatch(/\b_jcoDataViewCacheContext\b/);
+    expect(built.code).not.toMatch(/\b_jcoDataViewCacheContext\b/);
     expect(built.code).toMatch(/\bclass ComponentAsyncState\b/);
     expect(built.code).toMatch(/\b_trampoline\d+\b/);
   });
 
   it("bundles jco's runtime once for all of the entry's routes", () => {
-    // A debug message of jco's resource tables, which each route's bindings embed.
-    const message = "[RepTable#insert()] args";
+    // An error message of jco's async runtime, which each route's bindings embed.
+    const message = "missing/invalid thread meta despite thread";
     expect(bindings.split(message).length - 1).toBe(SERVER_ENTRY_ROUTES.length);
     expect(built.code.split(message).length - 1).toBe(1);
   });
 
-  it("reads JCO_DEBUG once per route instead of on every call into the guest", () => {
-    const reads = bindings.split("\n").filter((line) => line.includes("JCO_DEBUG"));
-    expect(reads.length).toBeGreaterThan(0);
-    for (const read of reads) {
-      expect(read).toMatch(
-        /^(?:const|var) __polyrouteJcoDebug\S* = Boolean\(globalThis\?\.process\?\.env\?\.JCO_DEBUG\);$/,
-      );
-    }
+  it("leaves jco's debug logs out of the bindings", () => {
+    expect(bindings).not.toMatch(/JCO_DEBUG|console\.debug/);
   });
 
-  it("calls every synchronous host import without jco's async task bookkeeping", () => {
-    // The server entry has Rust, Python, and Go routes. Each import's trampoline
-    // starts with the may-leave check jco used to run in the lowering wrapper.
-    const trampolines = bindings.match(/\b_trampoline\d+\.fnName = "/g) ?? [];
-    const direct =
-      bindings.match(/\$checkMayLeave(?:\$\d+)?\(_jcoTaskCompatImportContext\.mayLeave, \d+\);/g) ??
-      [];
-    expect(trampolines.length).toBeGreaterThan(0);
-    expect(direct.length).toBe(trampolines.length);
+  it("calls every host import and export without jco's async task bookkeeping", () => {
+    // The server entry has Rust, Python, and Go routes, which jco transpiles with
+    // its sync fast path. Only a Go instance's start function runs as a task.
+    expect(bindings).toMatch(/\b_trampoline\d+\.fnName = "/);
     expect(bindings).not.toMatch(/_lowerImportBackwardsCompat(?:\$\d+)?\.bind\(/);
-  });
-
-  it("looks up the guest's thread once per task when lowering into its memory", () => {
-    // Every realloc call jco wraps goes through a per-instance wrapper instead.
-    expect(bindings).toMatch(/const __polyrouteRealloc\d+_\d+_\d+ = \(\(\) => \{/);
-    expect(bindings).not.toMatch(/\bresult = realloc\d+(?:\$\d+)?\(\.\.\.args\);/);
+    const tasks = new Set(bindings.match(/\bentryFnName: "[^"]*"/g));
+    expect([...tasks]).toEqual([`entryFnName: "<initialize>"`]);
   });
 
   it("copies each list of header fields into the guest in one pass", () => {
     // Each route reads its request headers through `fields.entries`.
     const entries =
       bindings.match(/\b_trampoline\d+\.fnName = "wasi:http\/types@0\.2\.\d+#entries";/g) ?? [];
-    const onePass =
-      bindings.match(/\bif \(!__polyrouteCopyFieldEntries\d+_\d+_\d+(?:\$\d+)?\(/g) ?? [];
+    const onePass = bindings.match(/\bif \(!__polyrouteCopyFieldEntries(?:\$\d+)?\(/g) ?? [];
     expect(entries.length).toBeGreaterThan(0);
     expect(onePass.length).toBe(entries.length);
   });
 
   it("copies each byte list a guest passes the host through a view of its memory", () => {
     // Every route writes its response body through `output-stream.write`.
-    const viaView = bindings.match(/= __polyrouteCopyBytes(?:\$\d+)?\(memory\d+\.buffer, /g) ?? [];
+    const viaView =
+      bindings.match(/= new Uint8Array\(memory\d+\.buffer, ptr\d+, len\d+\)\.slice\(\);/g) ?? [];
     expect(viaView.length).toBeGreaterThan(0);
     expect(bindings).not.toMatch(/\bnew Uint8Array\(memory\d+\.buffer\.slice\(/);
   });
@@ -156,6 +141,13 @@ describe("production build", () => {
   it("doesn't record every resource the host creates in a Set that only grows", () => {
     expect(bindings).toMatch(/\._createdReps = /);
     expect(bindings).not.toMatch(/_createdReps\.add\(/);
+  });
+
+  it("resumes suspended calls with setImmediate instead of a new MessageChannel each time", () => {
+    const scheduler = /^function \$cm\$onNextMacrotask\(callback\) \{\n(.*)$/gm;
+    const firstLines = [...bindings.matchAll(scheduler)].map((match) => match[1]);
+    expect(firstLines).toHaveLength(SERVER_ENTRY_ROUTES.length);
+    for (const line of firstLines) expect(line).toBe('\tif (typeof setImmediate == "function") {');
   });
 
   it("writes each route's core modules to files next to the bundle instead of inlining them", async () => {
@@ -435,7 +427,7 @@ describe("routes in lazily loaded chunks", () => {
     const code = await Promise.all(
       chunks.map((name) => readFile(path.join(lazyDir, "chunks", name), "utf8")),
     );
-    const message = "[RepTable#insert()] args";
+    const message = "missing/invalid thread meta despite thread";
     expect(code.filter((chunk) => chunk.includes(message))).toHaveLength(1);
     // The echo route answers in the next test, after its first request fails.
     const { default: go } = await loadGo();
@@ -486,24 +478,24 @@ describe('instances: "per-request"', () => {
 });
 
 describe("JCO_DEBUG", () => {
-  it("turns on jco's debug logs for routes loaded while it's set", async () => {
-    const entry = await buildServerEntry("instances-entry.ts", path.join(outDir, "jco-debug"));
+  it("keeps jco's debug logs in routes built while it's set, and logs them while it's set", async () => {
     process.env.JCO_DEBUG = "1";
-    let debugging: { counter: WasiHttpRoute };
     try {
-      debugging = (await import(pathToFileURL(entry.file).href)) as typeof debugging;
+      const entry = await buildServerEntry("instances-entry.ts", path.join(outDir, "jco-debug"));
+      const debugging = (await import(pathToFileURL(entry.file).href)) as {
+        counter: WasiHttpRoute;
+      };
+      const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+      try {
+        await count(routes.counter);
+        expect(debug).not.toHaveBeenCalled();
+        expect(await count(debugging.counter)).toBe(1);
+        expect(debug).toHaveBeenCalled();
+      } finally {
+        debug.mockRestore();
+      }
     } finally {
       delete process.env.JCO_DEBUG;
-    }
-
-    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
-    try {
-      await count(routes.counter);
-      expect(debug).not.toHaveBeenCalled();
-      expect(await count(debugging.counter)).toBe(1);
-      expect(debug).toHaveBeenCalled();
-    } finally {
-      debug.mockRestore();
     }
   });
 });

@@ -1,21 +1,27 @@
-// jco 0.24 sends every host import through its component-model-async runtime,
-// even when both sides are synchronous. Each call creates a subtask on the
-// guest's task, a second task for the host, and two closures, and saves and
-// restores the current-task register. polyroute's host is synchronous WASI 0.2
-// and never calls back into the guest, so none of that state is ever read. On
-// a small route it's over half of the time a request takes.
+// jco sends every host import of a route that uses JSPI through its
+// component-model-async runtime, even when both sides are synchronous. Other
+// routes are transpiled with `perfSyncFastPath`, which skips that, but jco
+// won't combine it with JSPI. Each call creates a subtask on the guest's task,
+// a second task for the host, and two closures, and saves and restores the
+// current-task register. polyroute's host is synchronous WASI 0.2 and never
+// calls back into the guest, so none of that state is ever read. On a small
+// route it's over half of the time a request takes.
 //
 // This rewrite wires each synchronous import straight to its trampoline and
 // takes the task setup out of the trampoline. It keeps the checks that can
 // fire: the may-leave check jco ran before the trampoline (now its first
 // line), the trap checks around the host call, and the borrow release and
 // `markTrapped` in the trampoline. docs/decisions/0002-skip-sync-task-bookkeeping.md
-// explains why the rest is safe to drop.
+// explains why the rest is safe to drop. jco 0.25's own fast path, in
+// `_lowerImportBackwardsCompat`, also calls the import directly when the
+// guest's task is the current one.
 //
-// The patterns match jco's output exactly. An import whose code doesn't match
-// keeps jco's code, and the test suite asserts every import of every fixture
-// language is rewritten, so a jco release that changes its output fails CI
-// instead of silently getting slower.
+// The patterns match jco's output exactly. The rewritten trampolines call
+// jco's top-level `$cm$checkMayLeave`, which jco's debug runtime keeps inside a
+// function instead, so bindings without it keep jco's code. An import whose
+// code doesn't match keeps jco's code too, and the test suite asserts every
+// import of a route that sends requests is rewritten, so a jco release that
+// changes its output fails CI instead of silently getting slower.
 
 const LOWERED_IMPORT =
   /let (trampoline\d+) = _lowerImportBackwardsCompat\.bind\(null, _jcoTaskCompatImportContext, \{([\s\S]*?)importFn: (_trampoline\d+)\n\s*\}\);/g;
@@ -65,7 +71,7 @@ const RETURNS_NOTHING = /task\.resolve\(\[ret\]\);\n\s*task\.exit\(\);$/;
 const MANUALLY_ASYNC = /\.manuallyAsync\s*=(?!=)/g;
 const MANUALLY_ASYNC_TRAMPOLINE = /^\s*(_trampoline\d+)\.manuallyAsync = !0;$/gm;
 
-const CHECK_MAY_LEAVE = "__jcoEmbeddedRuntime$checkMayLeave";
+const CHECK_MAY_LEAVE = "$cm$checkMayLeave";
 const HOST_TASK = "__polyrouteSyncHostTask";
 
 // What the trampoline still calls on `task` after the rewrite: completion at
@@ -105,7 +111,7 @@ export function skipSyncTaskBookkeeping(bindings: string): SyncImportRewrite {
   );
   if (
     imports.length === 0 ||
-    !bindings.includes(`function ${CHECK_MAY_LEAVE}(`) ||
+    !bindings.includes(`\nfunction ${CHECK_MAY_LEAVE}(`) ||
     count(bindings, MANUALLY_ASYNC) !== suspending.size
   ) {
     return unchanged;

@@ -1,6 +1,6 @@
 # 0031: Copy route bodies once
 
-Status: accepted, 2026-11-29.
+Status: accepted, 2026-11-29. [ADR 0059](0059-transpile-with-jco-0-25.md) removes the byte-list rewrite, since jco 0.25 lifts byte lists through a view itself. The host changes stay.
 
 ## Context
 

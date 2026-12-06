@@ -1,60 +1,62 @@
 // A route reads its request headers through `fields.entries`, which returns a
-// list of name and value pairs. jco 0.24 copies that list into the guest one
-// header at a time: each name goes through its general UTF-8 encoder, each
-// value through a pair of new views on the guest's memory, and every call to
-// the guest's `cabi_realloc` sets and restores `mayLeave` and the thread's
-// storage on its own. A browser request has about fifteen headers, so that is
-// thirty such calls before the route runs.
+// list of name and value pairs. jco copies that list into the guest one header
+// at a time: each name goes through its general UTF-8 encoder and a new view on
+// the guest's memory, each value through two more views, and each pointer and
+// length through jco's cached `DataView`, which it looks up again for every
+// write. A browser request has about fifteen headers.
 //
-// This rewrite gives each instance a function that copies the whole list in
-// one pass. It sets `mayLeave` and the thread's storage once for the list, as
-// the realloc wrapper does for one call, and gives the guest fresh storage
-// before each realloc. Header names are ASCII, so it writes their bytes
-// directly, and it copies each value with one `set`. It asks for memory in the
-// same order and with the same sizes as jco, so the guest's heap ends up the
-// same.
+// This rewrite copies the whole list in one pass instead. Header names are
+// ASCII, so it writes their bytes directly, it copies each value with one
+// `set`, and it writes pointers and lengths through one view of the memory. It
+// calls the guest's realloc through jco's own wrapper, as jco does, in the same
+// order and with the same sizes, so the guest's heap ends up the same.
 //
 // It only takes lists it knows how to copy exactly: an array of
 // `[string, Uint8Array]` pairs with ASCII names, in a memory that isn't shared.
 // Anything else falls back to jco's code, which stays in place after the call.
 //
-// The patterns match jco 0.24's output after `cacheReallocThreadLookup` has
-// run. Code that doesn't match keeps jco's loop, and the build test asserts
-// that every `fields.entries` call in the fixture bundle goes through the
-// rewrite, so a jco release that changes its output fails CI.
+// The patterns match jco 0.25's output exactly. Code that doesn't match keeps
+// jco's loop, and the build test asserts that every `fields.entries` call in
+// the fixture bundle goes through the rewrite, so a jco release that changes
+// its output fails CI.
 
 // jco's lowering of a `list<tuple<string, list<u8>>>` result into the return
 // area. The placeholders stand for the names jco numbers per function.
 const TEMPLATE = [
   "{i}var vec{n} = {source};",
   "{i}var len{n} = vec{n}.length;",
-  "{i}var result{n} = {wrapper}(0, 0, 4, len{n} * 16);",
+  "{i}var result{n} = {realloc}(0, 0, 4, len{n} * 16);",
   "{i}result{n} >>>= 0;",
   '{i}if (result{n} % 4 != 0) throw new WebAssemblyRuntimeError("realloc return: result not aligned");',
-  '{i}if (result{n} > {memory}.buffer.byteLength || len{n} > Math.floor(({memory}.buffer.byteLength - result{n}) / 16)) throw new WebAssemblyRuntimeError("realloc return: beyond end of memory");',
+  "{i}{",
+  "{i}\tlet remaining = {memory}.buffer.byteLength - result{n};",
+  '{i}\tif (remaining < 0 || len{n} > Math.floor(remaining / 16)) throw new WebAssemblyRuntimeError("realloc return: beyond end of memory");',
+  "{i}}",
   '{i}if (result{n} < 0 || len{n} < 0 || len{n} > 16777215 || result{n} > {memory}.buffer.byteLength || len{n} > Math.floor(({memory}.buffer.byteLength - result{n}) / 16)) throw new WebAssemblyRuntimeError("wasm trap: out of bounds memory access");',
-  "{i}for (let i = 0; i < vec{n}.length; i++) {",
+  "{i}for (let i = 0; i < len{n}; i++) {",
   "{i}\tlet e = vec{n}[i];",
   "{i}\tlet base = result{n} + i * 16;",
   "{i}\tvar [tuple{t}_0, tuple{t}_1] = e;",
-  "{i}\tvar encodeRes = _utf8AllocateAndEncode(TEXT_ENCODER_UTF8, tuple{t}_0, {wrapper}, {memory});",
+  "{i}\tvar encodeRes = _utf8AllocateAndEncode(TEXT_ENCODER_UTF8, tuple{t}_0, {realloc}, {memory});",
   "{i}\tvar ptr{a} = encodeRes.ptr;",
   "{i}\tvar len{a} = encodeRes.len;",
   "{i}\tdataView(_jcoDataViewCacheContext, {memory}).setUint32(base + 4, len{a}, !0);",
   "{i}\tdataView(_jcoDataViewCacheContext, {memory}).setUint32(base + 0, ptr{a}, !0);",
   "{i}\tvar val{b} = tuple{t}_1;",
   "{i}\tvar len{b} = Array.isArray(val{b}) ? val{b}.length : val{b}.byteLength;",
-  "{i}\tvar ptr{b} = {wrapper}(0, 0, 1, len{b} * 1);",
+  "{i}\tvar ptr{b} = {realloc}(0, 0, 1, len{b} * 1);",
   "{i}\tptr{b} >>>= 0;",
-  '{i}\tif (ptr{b} % 1 != 0) throw new WebAssemblyRuntimeError("realloc return: result not aligned");',
-  '{i}\tif (ptr{b} > {memory}.buffer.byteLength || len{b} > Math.floor(({memory}.buffer.byteLength - ptr{b}) / 1)) throw new WebAssemblyRuntimeError("realloc return: beyond end of memory");',
+  "{i}\t{",
+  "{i}\t\tlet remaining = {memory}.buffer.byteLength - ptr{b};",
+  '{i}\t\tif (remaining < 0 || len{b} > remaining) throw new WebAssemblyRuntimeError("realloc return: beyond end of memory");',
+  "{i}\t}",
   "{i}\tlet valData{b};",
   "{i}\tlet valLenBytes{b} = len{b} * 1;",
   "{i}\tif (Array.isArray(val{b})) {",
   "{i}\t\tlet offset = 0;",
   "{i}\t\tlet dv{b} = new DataView({memory}.buffer);",
   "{i}\t\tfor (let v of val{b}) {",
-  '{i}\t\t\t_requireValidNumericPrimitive.bind(null, "u8")(v);',
+  '{i}\t\t\t_requireValidNumericPrimitive("u8", v);',
   "{i}\t\t\tdv{b}.setUint8(ptr{b} + offset, v, !0);",
   "{i}\t\t\toffset += 1;",
   "{i}\t\t}",
@@ -78,27 +80,35 @@ const PLACEHOLDERS: Record<string, string> = {
   b: "\\d+",
   source: "\\w+",
   retptr: "\\w+",
-  wrapper: "__polyrouteRealloc\\d+_\\d+_\\d+",
+  realloc: "realloc\\d+",
   memory: "memory\\d+",
 };
 
 const LOWERING = templateToRegExp(TEMPLATE);
 
-// The realloc wrapper `cacheReallocThreadLookup` names after its realloc and the
-// indices it reads the async state and the task register with.
-const WRAPPER_NAME = /^__polyrouteRealloc(\d+)_(\d+)_(\d+)$/;
-const DECLARATION = /^(\t*)let (realloc\d+|memory\d+);$/gm;
+// jco's realloc: the guest's `cabi_realloc` behind jco's guard, which bars the
+// guest from calling imports and gives it fresh context slots for the call.
+// The result is always an unsigned 32-bit number.
+const REALLOC_ASSIGNMENT =
+  /^\t*(realloc\d+) = guardCannotLeave\(_jcoThreadLookupContext, \d+, \(oldPtr, oldSize, align, newSize\) => exports\d+\.\w+\(oldPtr, oldSize, align, newSize\) >>> 0, !0\);$/gm;
 
-// Copies one list, writing what jco writes in the order it writes it. The
-// per-instance function below calls it with the guest's realloc, and has
-// already set `mayLeave` to false.
-const WRITE_ENTRIES = `function __polyrouteWriteFieldEntries(entries, retptr, memory, realloc, thread, RuntimeError) {
+const COPY = "__polyrouteCopyFieldEntries";
+
+// Copies one list, writing what jco writes in the order it writes it, or
+// returns false, before any realloc, for a list it can't copy byte for byte.
+const COPY_SOURCE = `function ${COPY}(entries, retptr, memory, realloc, RuntimeError) {
+\tif (!Array.isArray(entries) || !(memory.buffer instanceof ArrayBuffer)) return false;
 \tconst count = entries.length;
-\tif (thread !== undefined) thread.storage = [0, 0];
-\tconst list = realloc(0, 0, 4, count * 16);
+\tfor (let i = 0; i < count; i++) {
+\t\tconst entry = entries[i];
+\t\tif (!Array.isArray(entry) || typeof entry[0] !== "string" || !(entry[1] instanceof Uint8Array)) return false;
+\t\tconst name = entry[0];
+\t\tfor (let j = 0; j < name.length; j++) if (name.charCodeAt(j) > 127) return false;
+\t}
+\tconst list = realloc(0, 0, 4, count * 16) >>> 0;
 \tif (list % 4 != 0) throw new RuntimeError("realloc return: result not aligned");
 \tlet heap = new Uint8Array(memory.buffer);
-\tif (list > heap.length || count > Math.floor((heap.length - list) / 16)) throw new RuntimeError("realloc return: beyond end of memory");
+\tif (count > Math.floor((heap.length - list) / 16)) throw new RuntimeError("realloc return: beyond end of memory");
 \tif (count > 16777215) throw new RuntimeError("wasm trap: out of bounds memory access");
 \tfor (let i = 0; i < count; i++) {
 \t\tconst base = list + i * 16;
@@ -107,24 +117,19 @@ const WRITE_ENTRIES = `function __polyrouteWriteFieldEntries(entries, retptr, me
 \t\tconst nameLength = name.length;
 \t\tlet namePtr = 1;
 \t\tif (nameLength !== 0) {
-\t\t\tif (thread !== undefined) thread.storage = [0, 0];
 \t\t\tnamePtr = realloc(0, 0, 1, nameLength);
 \t\t\t// Growing the memory detaches the old buffer, which leaves a view on it empty.
 \t\t\tif (heap.length === 0) heap = new Uint8Array(memory.buffer);
 \t\t\t// jco writes a name through a view of exactly its bytes, so a bad pointer gets that view's error.
-\t\t\tif (namePtr > heap.length || nameLength > heap.length - namePtr) {
-\t\t\t\tnew Uint8Array(memory.buffer, namePtr, nameLength);
-\t\t\t\tthrow new RuntimeError("realloc return: beyond end of memory");
-\t\t\t}
+\t\t\tif (namePtr > heap.length || nameLength > heap.length - namePtr) new Uint8Array(memory.buffer, namePtr, nameLength);
 \t\t\tfor (let j = 0; j < nameLength; j++) heap[namePtr + j] = name.charCodeAt(j);
 \t\t}
 \t\t__polyroutePutUint32(heap, base + 4, nameLength);
 \t\t__polyroutePutUint32(heap, base, namePtr);
-\t\tconst valueLength = value.length;
-\t\tif (thread !== undefined) thread.storage = [0, 0];
-\t\tconst valuePtr = realloc(0, 0, 1, valueLength);
+\t\tconst valueLength = value.byteLength;
+\t\tconst valuePtr = realloc(0, 0, 1, valueLength) >>> 0;
 \t\tif (heap.length === 0) heap = new Uint8Array(memory.buffer);
-\t\tif (valuePtr > heap.length || valueLength > heap.length - valuePtr) throw new RuntimeError("realloc return: beyond end of memory");
+\t\tif (valueLength > heap.length - valuePtr) throw new RuntimeError("realloc return: beyond end of memory");
 \t\theap.set(value, valuePtr);
 \t\t__polyroutePutUint32(heap, base + 12, valueLength);
 \t\t__polyroutePutUint32(heap, base + 8, valuePtr);
@@ -132,6 +137,7 @@ const WRITE_ENTRIES = `function __polyrouteWriteFieldEntries(entries, retptr, me
 \tif (retptr > heap.length - 8) throw new RangeError("Offset is outside the bounds of the DataView");
 \t__polyroutePutUint32(heap, retptr + 4, count);
 \t__polyroutePutUint32(heap, retptr, list);
+\treturn true;
 }`;
 
 // Writes a little-endian u32, as jco's `setUint32(offset, value, true)` does.
@@ -140,18 +146,6 @@ const PUT_UINT32 = `function __polyroutePutUint32(heap, offset, value) {
 \theap[offset + 1] = value >>> 8;
 \theap[offset + 2] = value >>> 16;
 \theap[offset + 3] = value >>> 24;
-}`;
-
-// Whether WRITE_ENTRIES copies this list exactly as jco would.
-const FITS = `function __polyrouteFieldEntriesFit(entries, memory) {
-\tif (!Array.isArray(entries) || !(memory.buffer instanceof ArrayBuffer)) return false;
-\tfor (let i = 0; i < entries.length; i++) {
-\t\tconst entry = entries[i];
-\t\tif (!Array.isArray(entry) || typeof entry[0] !== "string" || !(entry[1] instanceof Uint8Array)) return false;
-\t\tconst name = entry[0];
-\t\tfor (let j = 0; j < name.length; j++) if (name.charCodeAt(j) > 127) return false;
-\t}
-\treturn true;
 }`;
 
 export interface FieldEntriesRewrite {
@@ -165,69 +159,31 @@ export interface FieldEntriesRewrite {
 export function copyFieldEntriesInOnePass(bindings: string): FieldEntriesRewrite {
   const lowered = [...bindings.matchAll(LOWERING)].length;
   const unchanged = { bindings, rewritten: 0, lowered };
-  if (lowered === 0) return unchanged;
+  if (lowered === 0 || bindings.includes(COPY)) return unchanged;
 
-  const declared = new Map<string, string | null>();
-  for (const [, indent, name] of bindings.matchAll(DECLARATION)) {
-    declared.set(name!, declared.has(name!) ? null : indent!);
+  // The copy relies on the realloc returning an unsigned number, so every
+  // assignment to it must be jco's.
+  const guarded = new Map<string, number>();
+  for (const [, name] of bindings.matchAll(REALLOC_ASSIGNMENT)) {
+    guarded.set(name!, (guarded.get(name!) ?? 0) + 1);
   }
+  const isGuarded = (realloc: string) =>
+    guarded.has(realloc) &&
+    count(bindings, new RegExp(`\\b${realloc} =(?!=)`, "g")) === guarded.get(realloc);
 
-  const helpers = new Map<string, Map<string, string>>();
   let rewritten = 0;
-  let out = bindings.replace(LOWERING, (block, ...args: unknown[]) => {
-    const groups = args.at(-1) as Record<string, string>;
-    const { i: indent, source, retptr, wrapper, memory } = groups;
-    const [, reallocIdx, stateIdx, metaIdx] = WRAPPER_NAME.exec(wrapper!)!;
-    const realloc = `realloc${reallocIdx}`;
-    const scope = declared.get(realloc);
-    // The function is declared next to the realloc, so the memory must be
-    // declared in that same scope.
-    if (scope == null || declared.get(memory!) !== scope) return block;
-    const name = `__polyrouteCopyFieldEntries${reallocIdx}_${stateIdx}_${metaIdx}`;
-    let forRealloc = helpers.get(realloc);
-    if (forRealloc === undefined) helpers.set(realloc, (forRealloc = new Map()));
-    forRealloc.set(name, instanceSource(name, scope, stateIdx!, metaIdx!));
+  const out = bindings.replace(LOWERING, (block, ...args: unknown[]) => {
+    const { i: indent, source, retptr, realloc, memory } = args.at(-1) as Record<string, string>;
+    if (!isGuarded(realloc!)) return block;
     rewritten++;
-    return `${indent}if (!${name}(${source}, ${retptr} >>> 0, ${memory}, ${realloc}, WebAssemblyRuntimeError)) {\n${block}${indent}}\n`;
+    return `${indent}if (!${COPY}(${source}, ${retptr} >>> 0, ${memory}, ${realloc}, WebAssemblyRuntimeError)) {\n${block}${indent}}\n`;
   });
   if (rewritten === 0) return unchanged;
-
-  out = out.replace(DECLARATION, (whole, _indent: string, name: string) => {
-    const forRealloc = helpers.get(name);
-    return forRealloc === undefined ? whole : `${whole}\n${[...forRealloc.values()].join("\n")}`;
-  });
-  return { bindings: `${out}\n${FITS}\n${WRITE_ENTRIES}\n${PUT_UINT32}\n`, rewritten, lowered };
+  return { bindings: `${out}\n${COPY_SOURCE}\n${PUT_UINT32}\n`, rewritten, lowered };
 }
 
-function instanceSource(name: string, indent: string, stateIdx: string, metaIdx: string): string {
-  return [
-    `const ${name} = (() => {`,
-    "\tlet state;",
-    "\tlet register;",
-    "\tlet thread;",
-    "\treturn (entries, retptr, memory, realloc, RuntimeError) => {",
-    "\t\tif (!__polyrouteFieldEntriesFit(entries, memory)) return false;",
-    `\t\tstate ??= getOrCreateAsyncState(_jcoComponentStateLookupContext, ${stateIdx});`,
-    `\t\tconst current = CURRENT_TASK_META[${metaIdx}];`,
-    "\t\tif (current !== register || thread === undefined) {",
-    "\t\t\tregister = current;",
-    "\t\t\tthread = current == null ? undefined : getCurrentThread(_jcoThreadLookupContext, current.componentIdx, current.threadID, current.taskID)?.thread;",
-    "\t\t}",
-    "\t\tconst previousMayLeave = state.mayLeave;",
-    "\t\tconst previousStorage = thread?.storage;",
-    "\t\tstate.mayLeave = false;",
-    "\t\ttry {",
-    "\t\t\t__polyrouteWriteFieldEntries(entries, retptr, memory, realloc, thread, RuntimeError);",
-    "\t\t} finally {",
-    "\t\t\tstate.mayLeave = previousMayLeave;",
-    "\t\t\tif (thread !== undefined) thread.storage = previousStorage;",
-    "\t\t}",
-    "\t\treturn true;",
-    "\t};",
-    "})();",
-  ]
-    .map((line) => indent + line)
-    .join("\n");
+function count(source: string, pattern: RegExp): number {
+  return [...source.matchAll(pattern)].length;
 }
 
 // Escapes the template and turns each placeholder into a named group the first

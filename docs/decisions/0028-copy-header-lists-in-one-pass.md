@@ -1,6 +1,6 @@
 # 0028: Copy each list of header fields into the guest in one pass
 
-Status: accepted, 2026-11-28.
+Status: accepted, 2026-11-28. [ADR 0059](0059-transpile-with-jco-0-25.md) ports it to jco 0.25, where it calls jco's guarded realloc instead of setting `mayLeave` and the thread's storage itself.
 
 ## Context
 
