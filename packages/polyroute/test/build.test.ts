@@ -101,6 +101,13 @@ describe("production build", () => {
     expect(built.code).toMatch(/\b_trampoline\d+\b/);
   });
 
+  it("bundles jco's runtime once for all of the entry's routes", () => {
+    // A debug message of jco's resource tables, which each route's bindings embed.
+    const message = "[RepTable#insert()] args";
+    expect(bindings.split(message).length - 1).toBe(SERVER_ENTRY_ROUTES.length);
+    expect(built.code.split(message).length - 1).toBe(1);
+  });
+
   it("reads JCO_DEBUG once per route instead of on every call into the guest", () => {
     const reads = bindings.split("\n").filter((line) => line.includes("JCO_DEBUG"));
     expect(reads.length).toBeGreaterThan(0);
@@ -387,9 +394,10 @@ describe("host calls", () => {
   });
 });
 
-describe("a route in a lazily loaded chunk", () => {
+describe("routes in lazily loaded chunks", () => {
   let lazyDir: string;
   let loadEcho: () => Promise<{ default: WasiHttpRoute }>;
+  let loadGo: () => Promise<{ default: WasiHttpRoute }>;
 
   beforeAll(async () => {
     lazyDir = path.join(outDir, "lazy");
@@ -409,14 +417,29 @@ describe("a route in a lazily loaded chunk", () => {
         },
       },
     });
-    ({ loadEcho } = (await import(pathToFileURL(path.join(lazyDir, "server.js")).href)) as {
+    ({ loadEcho, loadGo } = (await import(pathToFileURL(path.join(lazyDir, "server.js")).href)) as {
       loadEcho: typeof loadEcho;
+      loadGo: typeof loadGo;
     });
   });
 
-  it("writes the route's core modules next to its own chunk", async () => {
+  it("writes each route's core modules next to its own chunk", async () => {
     expect(existsSync(path.join(lazyDir, "polyroute"))).toBe(false);
-    expect(await readdir(path.join(lazyDir, "chunks", "polyroute"))).toHaveLength(1);
+    expect(await readdir(path.join(lazyDir, "chunks", "polyroute"))).toHaveLength(2);
+  });
+
+  it("loads the jco runtime both routes use from one chunk", async () => {
+    const chunks = (await readdir(path.join(lazyDir, "chunks"))).filter((name) =>
+      name.endsWith(".js"),
+    );
+    const code = await Promise.all(
+      chunks.map((name) => readFile(path.join(lazyDir, "chunks", name), "utf8")),
+    );
+    const message = "[RepTable#insert()] args";
+    expect(code.filter((chunk) => chunk.includes(message))).toHaveLength(1);
+    // The echo route answers in the next test, after its first request fails.
+    const { default: go } = await loadGo();
+    expect((await go.fetch(new Request("http://localhost/"))).status).toBe(200);
   });
 
   it("fails with ROUTE_INSTANTIATION_FAILED while a core module file is missing, then recovers", async () => {
