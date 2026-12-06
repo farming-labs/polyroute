@@ -16,6 +16,7 @@ import { createWasiHttpHandler, type WasiHttpRoute } from "../src/runtime/index.
 import { transpileRoute } from "../src/transpile.js";
 import {
   buildClientEntry,
+  BUILD_TIMEOUT_MS,
   buildServerEntry,
   cacheDir,
   fixturesDir,
@@ -665,19 +666,23 @@ describe("Go routes", () => {
 });
 
 describe("build-time checks", () => {
-  it("rejects a route that sends HTTP requests unless `outbound` lists hosts", async () => {
-    // Rolldown reports the Rust, Go, and Python routes' errors together.
-    const failure = buildServerEntry("outbound-entry.ts", path.join(outDir, "outbound"));
-    await expect(failure).rejects.toThrow(
-      'PolyrouteError: `outbound/route.rs` sends HTTP requests (it imports `wasi:http/outgoing-handler`), and polyroute allows none by default. List the hosts routes may call, for example `polyroute({ outbound: { allow: ["api.example.com"] } })`.',
-    );
-    await expect(failure).rejects.toThrow(
-      "PolyrouteError: `go/outbound/route.go` sends HTTP requests",
-    );
-    await expect(failure).rejects.toThrow(
-      "PolyrouteError: `python/outbound/route.py` sends HTTP requests",
-    );
-  });
+  it(
+    "rejects a route that sends HTTP requests unless `outbound` lists hosts",
+    { timeout: BUILD_TIMEOUT_MS },
+    async () => {
+      // Rolldown reports the Rust, Go, and Python routes' errors together.
+      const failure = buildServerEntry("outbound-entry.ts", path.join(outDir, "outbound"));
+      await expect(failure).rejects.toThrow(
+        'PolyrouteError: `outbound/route.rs` sends HTTP requests (it imports `wasi:http/outgoing-handler`), and polyroute allows none by default. List the hosts routes may call, for example `polyroute({ outbound: { allow: ["api.example.com"] } })`.',
+      );
+      await expect(failure).rejects.toThrow(
+        "PolyrouteError: `go/outbound/route.go` sends HTTP requests",
+      );
+      await expect(failure).rejects.toThrow(
+        "PolyrouteError: `python/outbound/route.py` sends HTTP requests",
+      );
+    },
+  );
 
   it("rejects an async Python handler in a route that can't send requests", async () => {
     const label = "python/async/route.py";
