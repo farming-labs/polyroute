@@ -14,6 +14,7 @@ import {
   isSupportedVersion,
   parseInterfaceName,
 } from "./interfaces.js";
+import { componentImports } from "./component-imports.js";
 import { copyFieldEntriesInOnePass } from "./field-entries.js";
 import { skipSyncTaskBookkeeping } from "./sync-imports.js";
 import type { Runtime } from "./plugin.js";
@@ -129,7 +130,7 @@ export async function transpileRoute(
   }
 
   let result: Awaited<ReturnType<typeof transpileBytes>>;
-  let outbound = false;
+  let outbound: boolean;
   try {
     const options = {
       name: "route",
@@ -138,19 +139,22 @@ export async function transpileRoute(
       perfSyncFastPath: true,
       runtimeProfile: profile,
     } as const;
-    result = await transpileBytes(wasm, options);
-    // jco reports a component's imports only after transpiling it, so a route
-    // that sends requests is transpiled a second time, with JSPI.
-    outbound = result.imports.some(
-      (name) => parseInterfaceName(name).name === OUTGOING_HANDLER_INTERFACE,
-    );
-    if (outbound) {
-      result = await transpileBytes(wasm, {
-        ...options,
-        asyncMode: "jspi",
-        asyncImports: SUSPENDING_IMPORTS,
-        asyncExports: SUSPENDING_EXPORTS,
-      });
+    const jspiOptions = {
+      ...options,
+      asyncMode: "jspi",
+      asyncImports: SUSPENDING_IMPORTS,
+      asyncExports: SUSPENDING_EXPORTS,
+    } as const;
+    // A route that sends requests is transpiled with JSPI. The component's
+    // binary tells polyroute whether it imports the outgoing handler, and jco's
+    // list of imports has the last word: if they disagree, or the binary has
+    // something `componentImports` doesn't read, the route is transpiled again.
+    const imports = componentImports(wasm);
+    outbound = imports !== undefined && sendsRequests(imports);
+    result = await transpileBytes(wasm, outbound ? jspiOptions : options);
+    if (sendsRequests(result.imports) !== outbound) {
+      outbound = !outbound;
+      result = await transpileBytes(wasm, outbound ? jspiOptions : options);
     }
   } catch (error) {
     throw new PolyrouteError(
@@ -184,6 +188,10 @@ export async function transpileRoute(
   await useCacheEntry(cacheFile, cacheEntryRoute);
   await pruneCache(path.dirname(cacheFile), ".json");
   return { key, ...entry };
+}
+
+function sendsRequests(imports: readonly string[]): boolean {
+  return imports.some((name) => parseInterfaceName(name).name === OUTGOING_HANDLER_INTERFACE);
 }
 
 function checkExports(exports: Array<[string, string]>, label: string, hint: string): void {

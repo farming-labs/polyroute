@@ -1,6 +1,6 @@
 # 0003: Outbound HTTP through JSPI, for allowed hosts only
 
-Status: accepted, 2026-11-16
+Status: accepted, 2026-11-16. Since [ADR 0060](0060-read-route-imports-before-transpiling.md), polyroute reads a route's imports from its component first, and transpiles a route that sends requests once, with JSPI.
 
 ## Context
 
