@@ -25,8 +25,23 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit
 
 from componentize_py_types import Err, Ok
-from wit_world import exports
-from wit_world.imports import streams, types
+
+try:
+    # componentize-py 0.25 and earlier generate `wit_world`, and export the
+    # app module's `IncomingHandler` class.
+    from wit_world.exports import IncomingHandler as _IncomingHandler
+    from wit_world.imports import streams, types
+
+    def _export(handler: type) -> type:
+        return handler
+
+except ModuleNotFoundError:
+    # Later releases generate `wit`, and export the class registered with `guest`.
+    from wit.exports.wasi.http_v0_2 import IncomingHandler as _IncomingHandler, incoming_handler
+    from wit.imports.wasi.http_v0_2 import types
+    from wit.imports.wasi.io_v0_2 import streams
+
+    _export = incoming_handler.guest
 
 __all__ = ["Request", "Response", "create_handler"]
 
@@ -187,7 +202,7 @@ def _create_handler(
         else None
     )
 
-    class IncomingHandler(exports.IncomingHandler):
+    class IncomingHandler(_IncomingHandler):
         def handle(
             self, request: types.IncomingRequest, response_out: types.ResponseOutparam
         ) -> None:
@@ -208,7 +223,7 @@ def _create_handler(
                     )
             send_response(response, response_out)
 
-    return IncomingHandler
+    return _export(IncomingHandler)
 
 
 def _event_loop(module_name: str) -> Callable[[Any], Any]:
