@@ -29,13 +29,14 @@ The canary still reports version 0.25.0, so polyroute can't tell the two layouts
 
 The Python tests, `vitest run -t '[Pp]ython'` over the nine test files that build Python routes:
 
-| componentize-py             | On jco                            | On the wasmtime runtime           |
-| --------------------------- | --------------------------------- | --------------------------------- |
-| 0.25.1                      | pass                              | pass                              |
-| canary, 2026-11-30          | pass                              | fail: wasmtime can't compile it   |
-| canary, without this change | fail: no module named `wit_world` | fail: no module named `wit_world` |
+| componentize-py                 | On jco                            | On the wasmtime runtime           |
+| ------------------------------- | --------------------------------- | --------------------------------- |
+| 0.25.1                          | pass                              | pass                              |
+| canary, 2026-11-30              | pass                              | fail: wasmtime can't compile it   |
+| canary, without this change     | fail: no module named `wit_world` | fail: no module named `wit_world` |
+| `main` with componentize-py#266 | pass                              | pass                              |
 
-That's 176 tests with 0.25.1, and the 89 that run on jco with the canary. `src/languages/python.test.ts` also checks that importing `outgoing_handler` from the new layout gives a route `wasi:http/outgoing-handler`.
+That's 176 tests with 0.25.1 and with #266, and the 89 that run on jco with the canary. `src/languages/python.test.ts` also checks that importing `outgoing_handler` from the new layout gives a route `wasi:http/outgoing-handler`.
 
 The canary's components can't run on the wasmtime runtime for a reason outside the bindings. componentize-py#242 made the runtime's internal `componentize-py:init` export an `async func`. Its WASIp2 runtime is built from the same WIT, so every component, including those for worlds without async functions, now defines `task.return`, `task.cancel`, the `waitable-set` builtins, and `context.get` and `context.set`. 0.25.1's components define none of them. Wasmtime rejects them unless its `component-model-async` feature is on, and `@farming-labs/polyroute-wasmtime` builds Wasmtime without it: "`task.return` requires the component model async feature".
 
@@ -47,10 +48,10 @@ Building the addon with that feature, which Wasmtime's default build includes, m
 | Python stats         | 958,800 | 976,300 |  +1.8% |
 | TypeScript (control) | 317,100 | 319,300 |  +0.7% |
 
-The runtime addon also grows from 5.4 MB to 6.1 MB. That change is left out until componentize-py says whether the WASIp2 runtime's `init` can stay synchronous ([componentize-py#265](https://github.com/bytecodealliance/componentize-py/issues/265)).
+The runtime addon also grows from 5.4 MB to 6.1 MB. That change is left out. componentize-py's maintainer agreed that the WASIp2 runtime should keep a synchronous `init` ([componentize-py#265](https://github.com/bytecodealliance/componentize-py/issues/265)), and [componentize-py#266](https://github.com/bytecodealliance/componentize-py/pull/266) does that: its WASIp2 components export `init` as a plain `func` and define none of the async builtins. With componentize-py built from #266, all 176 tests pass on both runtimes, and the addon stays as it is.
 
 ## Consequences
 
 - Python routes keep building on jco when componentize-py's next release ships.
-- The wasmtime runtime can't compile Python routes built with that release until componentize-py drops the async builtins from WASIp2 components, or the addon turns on `component-model-async` and bumps its `.cwasm` cache format.
+- The wasmtime runtime compiles Python routes built with that release if it includes componentize-py#266. If it ships without it, the fallback is turning on the addon's `component-model-async` and bumping its `.cwasm` cache format.
 - When polyroute requires a componentize-py with the new layout, the `wit_world` imports can go. That release also moves the component's interpreter to CPython 3.15, which the README will need to say.
