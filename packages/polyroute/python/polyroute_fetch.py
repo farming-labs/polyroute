@@ -23,8 +23,7 @@ from urllib.parse import urlsplit
 
 import poll_loop
 from poll_loop import Sink, Stream
-from polyroute import Headers, Response
-from wit_world.imports import types
+from polyroute import Headers, Response, types
 
 __all__ = ["fetch"]
 

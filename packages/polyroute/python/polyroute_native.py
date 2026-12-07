@@ -2,8 +2,12 @@
 
 from types import ModuleType
 
-from polyroute import Request, Response, _create_handler, _RequestHeaders
-from wit_world.imports import native_http, types
+from polyroute import Request, Response, _create_handler, _RequestHeaders, types
+
+try:
+    from wit_world.imports import native_http
+except ModuleNotFoundError:
+    from wit.imports.polyroute.route import native_http
 
 
 def create_handler(module: ModuleType) -> type:

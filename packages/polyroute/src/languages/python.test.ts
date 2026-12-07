@@ -9,6 +9,7 @@ describe("sendsRequests", () => {
       "from poll_loop import PollLoop, Stream\n",
       "from wit_world.imports import outgoing_handler\n",
       "import wit_world.imports.outgoing_handler as handler\n",
+      "from wit.imports.wasi.http_v0_2 import outgoing_handler\n",
       "async def GET(request):\n    from polyroute_fetch import fetch\n",
     ]) {
       expect(sendsRequests(source), source).toBe(true);
