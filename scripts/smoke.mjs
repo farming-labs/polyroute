@@ -3,7 +3,8 @@
 // checks every route over real HTTP. With `--packed`, the example is copied out
 // of the workspace and installed from a packed tarball, the way users get it.
 // With `--workers`, every Rust, Go, and Python route runs on worker threads;
-// TypeScript routes stay on the main thread.
+// TypeScript routes stay on the main thread. With `--server bun` or
+// `--server deno`, the `bun` or `deno` on PATH serves the build instead.
 
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -29,6 +30,23 @@ if (workers && runtime === "wasmtime") {
   );
 }
 const mode = workers ? "workers" : runtime;
+const serverIndex = process.argv.indexOf("--server");
+const server = serverIndex === -1 ? "node" : process.argv[serverIndex + 1];
+const serverCommands = {
+  node: [process.execPath],
+  bun: ["bun"],
+  // Read the route files, serve HTTP, and read `HOST` and `PORT`.
+  deno: ["deno", "run", "--allow-read", "--allow-net", "--allow-env"],
+};
+if (!Object.hasOwn(serverCommands, server)) {
+  throw new Error('`--server` must be "node", "bun", or "deno".');
+}
+if (server !== "node" && runtime === "wasmtime") {
+  throw new Error(
+    "`--runtime wasmtime` loads a Node addon, so it can't be combined with `--server bun` or `--server deno`.",
+  );
+}
+const serverCommand = serverCommands[server];
 
 function run(command, args, cwd) {
   console.log(`$ ${command} ${args.join(" ")}  (in ${path.relative(repo, cwd) || "."})`);
@@ -167,8 +185,20 @@ async function checkNativeDeployment(appDir) {
   }
 }
 
+/** Whether the runtime that serves the build has JSPI, which jco's outbound routes need. */
+function serverHasJspi() {
+  const code = 'console.log(typeof WebAssembly.Suspending === "function")';
+  const args = server === "deno" ? ["eval", code] : ["-e", code];
+  const result = spawnSync(serverCommand[0], args, { encoding: "utf8" });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`\`${serverCommand[0]} ${args[0]}\` exited with ${result.status}.`);
+  }
+  return result.stdout.trim() === "true";
+}
+
 function startServer(appDir) {
-  const child = spawn(process.execPath, ["dist/server.js"], {
+  const child = spawn(serverCommand[0], [...serverCommand.slice(1), "dist/server.js"], {
     cwd: appDir,
     env: { ...process.env, PORT: "0" },
     stdio: ["ignore", "pipe", "inherit"],
@@ -236,8 +266,8 @@ const checks = [
     status: 200,
     body: '{"slug":"hello-world-farm","text":"Hello World, Farm!"}\n',
   },
-  // Native outbound doesn't require JSPI; jco needs Node 24 and later.
-  runtime === "wasmtime" || typeof WebAssembly.Suspending === "function"
+  // Native outbound doesn't require JSPI; jco needs Node 24, Bun 1.3.10, Deno 2.3.2, or later.
+  runtime === "wasmtime" || serverHasJspi()
     ? {
         name: "Rust route calls another route over HTTP",
         path: "/api/relay",
@@ -296,5 +326,5 @@ if (failures > 0) {
   process.exit(1);
 }
 console.log(
-  `All ${checks.length} checks passed (${runtime}${workers ? ", Rust, Go, and Python on worker threads" : ""}, ${packed ? "packed tarball" : "workspace"}).`,
+  `All ${checks.length} checks passed (${runtime}${workers ? ", Rust, Go, and Python on worker threads" : ""}, ${packed ? "packed tarball" : "workspace"}${server === "node" ? "" : `, served by ${server}`}).`,
 );

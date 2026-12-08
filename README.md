@@ -321,7 +321,7 @@ async def GET(request: Request) -> Response:
 
 While a route waits for a response, the rest of the server keeps running. By default, polyroute transpiles a route that imports `wasi:http/outgoing-handler` with [JSPI](https://v8.dev/blog/jspi), which lets V8 suspend the route's WebAssembly while JavaScript awaits a `fetch`. Its timers suspend it the same way. Routes that don't send requests are transpiled and run exactly as before. [docs/decisions/0003-outbound-http-with-jspi.md](docs/decisions/0003-outbound-http-with-jspi.md) explains the design.
 
-- **It needs Node 24 or later.** Node 22 has no JSPI, so there a route that sends requests fails with `UNSUPPORTED_RUNTIME`, and every other route keeps working.
+- **It needs Node 24, Bun 1.3.10, Deno 2.3.2, or later.** Earlier releases, such as Node 22, have no JSPI, so there a route that sends requests fails with `UNSUPPORTED_RUNTIME`, and every other route keeps working.
 - **It costs more than `fetch` from TypeScript.** Forwarding one request used 228 µs of CPU in a Rust route, 453 µs in Go, and 473 µs in Python, against 59 µs for a TypeScript handler calling `fetch`. With 10 requests in flight, they served 5,308, 2,412, and 2,348 requests/s, against 19,004. The `fetch` underneath costs the same either way. The difference is the route itself: its WebAssembly, more than 45 host calls through jco's glue, and the promises around the wait. Suspending and resuming costs about a microsecond. Measured in-process against a local server on an Apple M1 with Node 24.21.0, median of 30 interleaved rounds. `pnpm bench` measures the example's relay route over HTTP.
 - **JSPI costs a little on every request**, including ones that send nothing: a minimal Rust route took 52 µs a request in-process transpiled with JSPI, against 47 µs without.
 - **Bodies are buffered.** The request is sent once the route has written all of its body, and the route sees the response once all of it has arrived.
@@ -423,6 +423,21 @@ polyroute({ experimental: { coreModules: "import" } });
 
 Checked in workerd through Miniflare 4.20260710.0, with Farm.js 0.2.3's `cloudflare-pages` output: the Rust, Go, TinyGo, and Python example routes answered as they do on Node, and an outbound Rust route reached an allowed host and was refused another. Deployed to Cloudflare with Wrangler 4.171.0 and Farm.js's `cloudflare-module` preset, a Worker with a TypeScript route and the Rust, TinyGo, and Python example routes started in under 10 ms and answered every route. From one client, including the network, the TypeScript, Rust, and TinyGo routes took 72 to 272 ms. The Python route took 1.05 s on its first request, which instantiates its 11 MB uncompressed core module in that isolate, and 0.16 to 0.71 s on the four after it; the test didn't record which isolate served each request. [ADR 0055](docs/decisions/0055-import-core-modules-on-cloudflare-workers.md) records the design.
 
+## Bun and Deno
+
+`vite build` still runs on Node, but the server it builds also runs on Bun and Deno. Deno needs permission to read the route files, serve HTTP, and read the environment:
+
+```sh
+bun dist/server.js
+deno run --allow-read --allow-net --allow-env dist/server.js
+```
+
+- **[Outbound requests](#outbound-requests) need Bun 1.3.10 or Deno 2.3.2**, the first releases with JSPI. On earlier releases, a route that sends requests fails with `UNSUPPORTED_RUNTIME`, and every other route keeps working.
+- **[Worker threads](#worker-threads-experimental) work on both.**
+- **[The wasmtime runtime](#the-wasmtime-runtime-experimental) is untested on both.** It loads a Node addon.
+
+The polyglot example's 15 smoke checks passed with Bun 1.3.10 and 1.4.5 and Deno 2.3.2, 2.4.0, and 2.9.8 on macOS arm64, from the workspace and from the packed tarball, with and without `experimental.workers`. Bun 1.2.3 and 1.3.9 and Deno 2.3.1 answered every route except the one that sends requests. CI serves the packed example with Bun 1.3.10 and Deno 2.3.2 on Linux: `pnpm smoke:packed --server bun` and `--server deno`.
+
 ## How it works
 
 1. The language's toolchain compiles the route to a WebAssembly component:
@@ -481,7 +496,7 @@ Every error polyroute throws is a `PolyrouteError` with a stable `code`:
 | `OUTBOUND_NOT_ALLOWED`       | The route sends HTTP requests, but `outbound` isn't set                 |
 | `MISSING_HANDLER`            | The component doesn't export `wasi:http/incoming-handler`               |
 | `ROUTE_INSTANTIATION_FAILED` | The compiled route couldn't be instantiated                             |
-| `UNSUPPORTED_RUNTIME`        | The route sends HTTP requests, and the runtime has no JSPI (Node < 24)  |
+| `UNSUPPORTED_RUNTIME`        | The route sends HTTP requests, and the runtime has no JSPI              |
 | `RUNTIME_UNAVAILABLE`        | The wasmtime runtime can't load its addon or a route's machine code     |
 | `ROUTE_TRAPPED`              | The route panicked, raised, or trapped; the message includes its stderr |
 | `ROUTE_NO_RESPONSE`          | The route returned without responding                                   |
@@ -557,7 +572,7 @@ So use polyroute when you want to write a route in another language and deploy i
 - Each route bundles its own part of jco's glue code. `vite build` minifies it ([ADR 0056](docs/decisions/0056-minify-route-bindings-in-builds.md)) and bundles the runtime routes share once ([ADR 0058](docs/decisions/0058-share-jco-runtime-between-routes.md)), and each route still adds about 95 KB for Rust, 200 KB for Go, and 650 KB for Python, before compression.
 - `experimental.runtime: "wasmtime"` builds for the building machine only and has only been measured on macOS arm64. Its earlier measurements predate outbound support.
 - The first build of each language is slow: Rust compiles wstd, and componentize-go downloads itself on first use. Later builds are incremental.
-- Tested on macOS arm64 with Node 24. Windows and Linux run in CI but haven't been verified by hand. Bun and Deno are untested. Cloudflare Workers need [`experimental.coreModules: "import"`](#cloudflare-workers-experimental).
+- Tested on macOS arm64 with Node 24. Windows and Linux run in CI but haven't been verified by hand. The built server also runs on [Bun and Deno](#bun-and-deno), where `experimental.runtime: "wasmtime"` is untested. Cloudflare Workers need [`experimental.coreModules: "import"`](#cloudflare-workers-experimental).
 
 ## Development
 

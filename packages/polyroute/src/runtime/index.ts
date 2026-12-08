@@ -252,7 +252,7 @@ export function createWasiHttpHandler(options: WasiHttpHandlerOptions): WasiHttp
     if (policy !== undefined && !hasJspi()) {
       throw new PolyrouteError(
         "UNSUPPORTED_RUNTIME",
-        `Route \`${route}\` sends HTTP requests, which needs WebAssembly JavaScript Promise Integration (\`WebAssembly.Suspending\`). This JavaScript runtime doesn't have it. Run the server on Node 24 or later.`,
+        `Route \`${route}\` sends HTTP requests, which needs WebAssembly JavaScript Promise Integration (\`WebAssembly.Suspending\`). This JavaScript runtime doesn't have it. Run the server on Node 24, Bun 1.3.10, Deno 2.3.2, or later.`,
       );
     }
     const relays = { stdout: createRelay(stdout), stderr: createRelay(stderr) };
