@@ -357,7 +357,7 @@ describe("a route that sends requests", () => {
       await expect(route.fetch(new Request("http://localhost/"))).rejects.toMatchObject({
         code: "UNSUPPORTED_RUNTIME",
         message:
-          "Route `route.rs` sends HTTP requests, which needs WebAssembly JavaScript Promise Integration (`WebAssembly.Suspending`). This JavaScript runtime doesn't have it. Run the server on Node 24 or later.",
+          "Route `route.rs` sends HTTP requests, which needs WebAssembly JavaScript Promise Integration (`WebAssembly.Suspending`). This JavaScript runtime doesn't have it. Run the server on Node 24, Bun 1.3.10, Deno 2.3.2, or later.",
       });
     } finally {
       if (descriptor !== undefined) Object.defineProperty(WebAssembly, "Suspending", descriptor);

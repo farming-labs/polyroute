@@ -290,7 +290,9 @@ describe.each(["jco", "wasmtime"] as const)("%s outbound runtime", (runtime) => 
     it("fails a route that sends requests, naming the runtime it needs", async () => {
       await expect(routes.rust.fetch(new Request("http://localhost/"))).rejects.toMatchObject({
         code: "UNSUPPORTED_RUNTIME",
-        message: expect.stringContaining("Run the server on Node 24 or later."),
+        message: expect.stringContaining(
+          "Run the server on Node 24, Bun 1.3.10, Deno 2.3.2, or later.",
+        ),
       });
     });
   });
