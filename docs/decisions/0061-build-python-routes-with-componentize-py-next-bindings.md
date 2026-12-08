@@ -1,6 +1,6 @@
 # 0061: Build Python routes with componentize-py's next bindings
 
-Status: accepted, 2026-12-07.
+Status: accepted, 2026-12-07. componentize-py#267 replaced #266 on 2026-12-08, and its canary runs on both runtimes: see the update below.
 
 ## Context
 
@@ -55,3 +55,16 @@ The runtime addon also grows from 5.4 MB to 6.1 MB. That change is left out. com
 - Python routes keep building on jco when componentize-py's next release ships.
 - The wasmtime runtime compiles Python routes built with that release if it includes componentize-py#266. If it ships without it, the fallback is turning on the addon's `component-model-async` and bumping its `.cwasm` cache format.
 - When polyroute requires a componentize-py with the new layout, the `wit_world` imports can go. That release also moves the component's interpreter to CPython 3.15, which the README will need to say.
+
+## Update, 2026-12-08: componentize-py#267 replaced #266
+
+componentize-py's maintainer closed #266 and merged [componentize-py#267](https://github.com/bytecodealliance/componentize-py/pull/267) instead. `wit/init.wit` now defines two worlds, one whose `init` is an `async func` and one, for the WASIp2 runtime, whose `init` is a plain `func`. Their records move into a `componentize-py:init/types` interface, so every component imports that interface. It holds only types.
+
+The `canary` build of 2026-12-08, made from `main` after #267, still reports version 0.25.0. A component it builds exports `init` as a plain `func`, imports `componentize-py:init/types`, and defines none of the async builtins (`wasm-tools print`). Both runtimes run components with that import unchanged:
+
+| componentize-py    | On jco | On the wasmtime runtime |
+| ------------------ | ------ | ----------------------- |
+| canary, 2026-12-08 | pass   | pass                    |
+| 0.25.1             | pass   | pass                    |
+
+Each run passed the same 176 Python tests, 87 of them on the wasmtime runtime, with the addon built as `main` builds it, without `component-model-async`. `src/languages/python.test.ts` passes with the canary too. The fallback in the consequences above isn't needed unless #267 is reverted before the release.
