@@ -94,7 +94,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install componentize-py==0.25.1
+      - run: pip install componentize-py==0.26.0
       - run: pnpm install --frozen-lockfile
       # The addon for `experimental.runtime: "wasmtime"`, which its tests load.
       - run: pnpm --filter @farming-labs/polyroute-wasmtime build
@@ -188,7 +188,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install componentize-py==0.25.1
+      - run: pip install componentize-py==0.26.0
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @farming-labs/polyroute-wasmtime build
       - run: pnpm build
