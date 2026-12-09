@@ -30,7 +30,7 @@ You need Node 22 or newer and Vite 8, plus the toolchain for each language you w
 | --------- | -------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | Rust      | `route.rs`                 | Rust with the `wasm32-wasip2` target: `rustup target add wasm32-wasip2`                                    |
 | Go        | `route.go` with a `go.mod` | Go 1.27.1 or newer                                                                                         |
-| Python    | `route.py`                 | [componentize-py](https://github.com/bytecodealliance/componentize-py) 0.25: `pip install componentize-py` |
+| Python    | `route.py`                 | [componentize-py](https://github.com/bytecodealliance/componentize-py) 0.26: `pip install componentize-py` |
 | Any other | `route.wasm`               | Whatever builds a `wasi:http` component for that language                                                  |
 
 The machine that builds needs these. The machine that runs the build output doesn't.
@@ -418,7 +418,7 @@ polyroute({ experimental: { coreModules: "import" } });
 - **A framework can choose it for you.** One that builds for Workers calls `plugin.api.setCoreModules("import")` on the plugin named `polyroute` before the build starts.
 - **[Instances](#instances) belong to an isolate.** Global state lasts across the requests one isolate serves, and Cloudflare starts and evicts isolates as it likes.
 - **[Outbound requests](#outbound-requests) work.** workerd has the WebAssembly Promise Integration they need, and the allowlist applies as on Node.
-- **Size counts against the Worker's limit**, 3 MB compressed on the Free plan and 10 MB on Paid. A Farm.js app's whole Worker directory, compressed with `gzip -9`: 103 KiB with only a TypeScript route, 220 KiB with the Rust prime-counting route, 518 KiB with the Go slug route built by [TinyGo](#tinygo-experimental) without a scheduler, 2.0 MiB with it built by Go, and 6.2 MiB with the Python stats route.
+- **Size counts against the Worker's limit**, 3 MB compressed on the Free plan and 10 MB on Paid. A Farm.js app's whole Worker directory, compressed with `gzip -9`: 103 KiB with only a TypeScript route, 220 KiB with the Rust prime-counting route, 518 KiB with the Go slug route built by [TinyGo](#tinygo-experimental) without a scheduler, 2.0 MiB with it built by Go, and 6.2 MiB with the Python stats route built by componentize-py 0.25.1 (0.26.0 adds 164 KiB).
 - **Dev doesn't change.** It carries core modules inline. The option can't be combined with `experimental.workers`, which starts threads from files, or `experimental.runtime: "wasmtime"`; either fails with `INVALID_OPTIONS`.
 
 Checked in workerd through Miniflare 4.20260710.0, with Farm.js 0.2.3's `cloudflare-pages` output: the Rust, Go, TinyGo, and Python example routes answered as they do on Node, and an outbound Rust route reached an allowed host and was refused another. Deployed to Cloudflare with Wrangler 4.171.0 and Farm.js's `cloudflare-module` preset, a Worker with a TypeScript route and the Rust, TinyGo, and Python example routes started in under 10 ms and answered every route. From one client, including the network, the TypeScript, Rust, and TinyGo routes took 72 to 272 ms. The Python route took 1.05 s on its first request, which instantiates its 11 MB uncompressed core module in that isolate, and 0.16 to 0.71 s on the four after it; the test didn't record which isolate served each request. [ADR 0055](docs/decisions/0055-import-core-modules-on-cloudflare-workers.md) records the design.
@@ -563,7 +563,7 @@ So use polyroute when you want to write a route in another language and deploy i
 
 ## Limits
 
-- Rust routes build with wstd 0.5, Go routes with componentize-go 0.5.3 and go-wasi `v0.1.3-0.20261119173204-d97e27847973` (or TinyGo 0.45 with [`experimental.tinygo`](#tinygo-experimental)), and Python routes with componentize-py 0.25.
+- Rust routes build with wstd 0.5, Go routes with componentize-go 0.5.3 and go-wasi `v0.1.3-0.20261119173204-d97e27847973` (or TinyGo 0.45 with [`experimental.tinygo`](#tinygo-experimental)), and Python routes with componentize-py 0.26.
 - componentize-py doesn't build the same component twice from the same sources ([componentize-py#247](https://github.com/bytecodealliance/componentize-py/issues/247)), so each build of a Python route transpiles it again and writes its core modules to a new `polyroute/<hash>/` folder.
 - Python routes can import the standard library and modules next to the route. Third-party packages are untested; componentize-py picks up the active virtual environment's `site-packages`, so build in a clean one.
 - Request and response bodies are buffered in memory. Streaming isn't supported yet.
