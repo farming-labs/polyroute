@@ -9,7 +9,7 @@ import { build } from "vite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { polyroute } from "../src/index.js";
 import { GO_REQUESTS_PER_INSTANCE, buildGoRoute } from "../src/languages/go.js";
-import { python } from "../src/languages/python.js";
+import { python, pythonSentBytesPerInstance } from "../src/languages/python.js";
 import { buildRustRoute } from "../src/languages/rust.js";
 import { IncomingRequest } from "../src/runtime/host.js";
 import { createWasiHttpHandler, type WasiHttpRoute } from "../src/runtime/index.js";
@@ -562,6 +562,16 @@ describe("Python routes", () => {
       code: "ROUTE_TRAPPED",
       message: expect.stringContaining("RuntimeError: fixture route raised on purpose"),
     });
+  });
+
+  it("limits the bytes an instance sends only when its componentize-py leaks them", async () => {
+    const { stdout } = await promisify(execFile)("componentize-py", ["--version"]);
+    const limit = pythonSentBytesPerInstance(stdout);
+    const limits = built.code.match(/\bsentBytesPerInstance: \d+/g) ?? [];
+    // The entry's two Python routes, built by the componentize-py on PATH.
+    expect(limits).toEqual(
+      limit === undefined ? [] : Array(2).fill(`sentBytesPerInstance: ${limit}`),
+    );
   });
 });
 

@@ -1,6 +1,6 @@
 # 0033: Replace Python instances by the bytes they send
 
-Status: accepted, 2026-11-29.
+Status: accepted, 2026-11-29. Since [ADR 0062](0062-keep-python-instances-componentize-py-0-26-builds.md), it applies only to routes built by componentize-py before 0.26, which frees what a route sends.
 
 ## Context
 

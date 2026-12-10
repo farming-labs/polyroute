@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Plugin, ResolvedConfig } from "vite";
 import { PolyrouteError } from "./errors.js";
 import { LANGUAGES, findLanguage } from "./languages/index.js";
-import type { Language, TinyGoBuild } from "./languages/types.js";
+import type { TinyGoBuild } from "./languages/types.js";
 import { minifyBindings } from "./minify.js";
 import { shareDeclarations } from "./shared-declarations.js";
 import { INSTANCE_MODES, type InstanceMode } from "./runtime/index.js";
@@ -476,8 +476,11 @@ export function createWorkerPoolModule(
   ].join("\n");
 }
 
-/** How long a reused instance lasts, from the route's language. */
-type InstanceLimits = Pick<Language, "requestsPerInstance" | "sentBytesPerInstance">;
+/** How long a reused instance lasts, from the route's language and its build. */
+interface InstanceLimits {
+  requestsPerInstance?: number;
+  sentBytesPerInstance?: number;
+}
 
 function limitLines({ requestsPerInstance, sentBytesPerInstance }: InstanceLimits): string[] {
   return [
@@ -663,7 +666,7 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
         const cacheDir = path.join(config.cacheDir, "polyroute");
         const started = performance.now();
         const buildRuntime = config.command === "build" ? runtime : "jco";
-        const { wasm, sources } = await language.build({
+        const { wasm, sources, sentBytesPerInstance } = await language.build({
           root: config.root,
           routeFile,
           label,
@@ -686,6 +689,12 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
           );
         }
         bindings.set(transpiled.key, { code: transpiled.bindings, label });
+        const limits: InstanceLimits = {
+          ...(language.requestsPerInstance === undefined
+            ? {}
+            : { requestsPerInstance: language.requestsPerInstance }),
+          ...(sentBytesPerInstance === undefined ? {} : { sentBytesPerInstance }),
+        };
         config.logger.info(
           `polyroute: built ${label} (${(wasm.byteLength / 1024).toFixed(0)} KiB) in ${Math.round(performance.now() - started)} ms`,
           { timestamp: true },
@@ -697,7 +706,7 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
             label,
             precompiled,
             instances,
-            language,
+            limits,
             transpiled.outbound ? outbound : undefined,
           );
         }
@@ -717,7 +726,7 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
               label,
               transpiled,
               instances,
-              language,
+              limits,
               transpiled.outbound ? outbound : undefined,
             ),
           );
@@ -732,7 +741,7 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
           label,
           transpiled,
           instances,
-          language,
+          limits,
           isBuild ? coreModules : "inline",
           transpiled.outbound ? outbound : undefined,
         );

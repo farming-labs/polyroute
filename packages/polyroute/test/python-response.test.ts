@@ -1,12 +1,50 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { WasiHttpRoute } from "../src/runtime/index.js";
 import { buildServerEntry } from "./helpers.js";
 import { createRouteProcess } from "./route-process.mjs";
 
 const expectedBody = '{"text":"\\u2603","numbers":[1,1.25,true,null]}';
+
+// Whether a route's instances are replaced depends on the componentize-py that
+// built it. Each build here reports the version it's testing, so both cases run
+// whichever componentize-py is installed.
+const toolchain = vi.hoisted(() => ({ version: undefined as string | undefined }));
+vi.mock("../src/languages/process.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/languages/process.js")>();
+  return {
+    ...actual,
+    runTool: (...[command, args, options]: Parameters<typeof actual.runTool>) =>
+      command === "componentize-py" && args[0] === "--version" && toolchain.version !== undefined
+        ? Promise.resolve({ exitCode: 0, stdout: toolchain.version, stderr: "" })
+        : actual.runTool(command, args, options),
+  };
+});
+
+async function buildAs(
+  version: string,
+  outDir: string,
+  options: Parameters<typeof buildServerEntry>[3],
+): Promise<Awaited<ReturnType<typeof buildServerEntry>>> {
+  toolchain.version = `componentize-py ${version}\n`;
+  try {
+    return await buildServerEntry("python-response-entry.ts", outDir, undefined, options);
+  } finally {
+    toolchain.version = undefined;
+  }
+}
+
+async function mebibytesServed(route: WasiHttpRoute, count: number): Promise<number[]> {
+  const served: number[] = [];
+  for (let index = 0; index < count; index++) {
+    const response = await route.fetch(new Request("http://localhost/?case=mebibyte"));
+    expect((await response.arrayBuffer()).byteLength).toBe(1 << 20);
+    served.push(Number(response.headers.get("x-served")));
+  }
+  return served;
+}
 
 describe.each([
   { runtime: "jco", instances: "reuse" },
@@ -20,12 +58,10 @@ describe.each([
 
   beforeAll(async () => {
     outDir = await mkdtemp(path.join(tmpdir(), "polyroute-python-response-"));
-    const built = await buildServerEntry(
-      "python-response-entry.ts",
-      path.join(outDir, "server"),
-      undefined,
-      { experimental: { runtime }, instances },
-    );
+    const built = await buildAs("0.25.1", path.join(outDir, "server"), {
+      experimental: { runtime },
+      instances,
+    });
     const routes = (await server.load(built.file)) as { python: WasiHttpRoute };
     route = routes.python;
   });
@@ -161,15 +197,10 @@ describe.each([
     }
   });
 
-  it("replaces an instance once it has sent 32 MiB", async () => {
-    // componentize-py leaks every body a route sends, so a reused instance is
-    // replaced before its memory grows far.
-    const served: number[] = [];
-    for (let index = 0; index < 70; index++) {
-      const response = await route.fetch(new Request("http://localhost/?case=mebibyte"));
-      expect((await response.arrayBuffer()).byteLength).toBe(1 << 20);
-      served.push(Number(response.headers.get("x-served")));
-    }
+  it("replaces an instance componentize-py 0.25 built once it has sent 32 MiB", async () => {
+    // componentize-py 0.25 leaks every body a route sends, so a reused instance
+    // is replaced before its memory grows far.
+    const served = await mebibytesServed(route, 70);
     if (instances === "per-request") {
       expect(new Set(served)).toEqual(new Set([1]));
       return;
@@ -286,3 +317,32 @@ describe.each([
     );
   }
 });
+
+describe.each(["jco", "wasmtime"] as const)(
+  "%s Python instances componentize-py 0.26 built",
+  (runtime) => {
+    const server = createRouteProcess();
+    let outDir: string;
+    let route: WasiHttpRoute;
+
+    beforeAll(async () => {
+      outDir = await mkdtemp(path.join(tmpdir(), "polyroute-python-instances-"));
+      const built = await buildAs("0.26.0", path.join(outDir, "server"), {
+        experimental: { runtime },
+      });
+      expect(built.code).not.toMatch(/\bsentBytesPerInstance: \d+/);
+      route = ((await server.load(built.file)) as { python: WasiHttpRoute }).python;
+    });
+
+    afterAll(async () => {
+      await server.close();
+      if (outDir !== undefined) await rm(outDir, { recursive: true, force: true });
+    });
+
+    it("keeps one instance however much it sends", async () => {
+      // componentize-py 0.26 frees what a route sends (componentize-py#262).
+      const served = await mebibytesServed(route, 70);
+      expect(served).toEqual(Array.from({ length: 70 }, (_, index) => served[0]! + index));
+    });
+  },
+);
