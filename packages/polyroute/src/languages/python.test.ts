@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { sendsRequests } from "./python.js";
+import {
+  PYTHON_SENT_BYTES_PER_INSTANCE,
+  pythonSentBytesPerInstance,
+  sendsRequests,
+} from "./python.js";
 
 describe("sendsRequests", () => {
   it("finds the imports that need `wasi:http/outgoing-handler`", () => {
@@ -26,4 +30,30 @@ describe("sendsRequests", () => {
       expect(sendsRequests(source), source).toBe(false);
     }
   });
+});
+
+describe("pythonSentBytesPerInstance", () => {
+  // componentize-py#262, in 0.26.0, frees the `bytes` buffers 0.25 leaks.
+  it.each(["componentize-py 0.26.0\n", "componentize-py 0.27.1\n", "componentize-py 1.0.0\n"])(
+    "keeps instances that %j builds",
+    (version) => {
+      expect(pythonSentBytesPerInstance(version)).toBeUndefined();
+    },
+  );
+
+  it.each([
+    "componentize-py 0.25.1\n",
+    // The canary build reports the previous minor version.
+    "componentize-py 0.25.0\n",
+    "componentize-py 0.13.4\n",
+  ])("replaces instances that %j builds after 32 MiB", (version) => {
+    expect(pythonSentBytesPerInstance(version)).toBe(PYTHON_SENT_BYTES_PER_INSTANCE);
+  });
+
+  it.each(["", "componentize-py\n", "error: unrecognized option\n", "componentize-py v0.26\n"])(
+    "keeps the limit when it can't read %j",
+    (version) => {
+      expect(pythonSentBytesPerInstance(version)).toBe(PYTHON_SENT_BYTES_PER_INSTANCE);
+    },
+  );
 });

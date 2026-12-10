@@ -33,13 +33,27 @@ const SENDS_REQUESTS =
  */
 export const PYTHON_SENT_BYTES_PER_INSTANCE = 32 * 1024 * 1024;
 
+const COMPONENTIZE_PY_VERSION = /^componentize-py (\d+)\.(\d+)\.\d+/m;
+
+/**
+ * A route's byte limit, from what `componentize-py --version` printed for the
+ * componentize-py that built it. 0.26 frees the buffers 0.25 leaks
+ * (componentize-py#262), so its routes keep their instances. A version this
+ * can't read keeps the limit (ADR 0062).
+ */
+export function pythonSentBytesPerInstance(version: string): number | undefined {
+  const match = COMPONENTIZE_PY_VERSION.exec(version);
+  if (match === null) return PYTHON_SENT_BYTES_PER_INSTANCE;
+  const fixed = Number(match[1]) > 0 || Number(match[2]) >= 26;
+  return fixed ? undefined : PYTHON_SENT_BYTES_PER_INSTANCE;
+}
+
 const enqueue = createQueue();
 
 export const python: Language = {
   name: "Python",
   extensions: [".py"],
   handlerHint: "Define a function named after an HTTP method, such as `def GET(request): ...`.",
-  sentBytesPerInstance: PYTHON_SENT_BYTES_PER_INSTANCE,
   build: (input) => enqueue(() => buildPythonRoute(input)),
 };
 
@@ -99,29 +113,31 @@ async function componentize(
   output: string,
   sources: string[],
 ): Promise<RouteBuildResult> {
-  const result = await runTool(
-    "componentize-py",
-    [
-      "--quiet",
-      "-d",
-      WIT_DIR,
-      "-w",
-      world,
-      "componentize",
-      APP_MODULE,
-      "-p",
-      workDir,
-      "-p",
-      PYTHON_DIR,
-      "-p",
-      routeDir,
-      "-o",
-      output,
-    ],
-    {
-      missing: `Building \`${label}\` needs componentize-py, but it isn't on PATH. Install it with \`pip install componentize-py\` or \`uv tool install componentize-py\`.`,
-    },
-  );
+  const missing = `Building \`${label}\` needs componentize-py, but it isn't on PATH. Install it with \`pip install componentize-py\` or \`uv tool install componentize-py\`.`;
+  const [result, version] = await Promise.all([
+    runTool(
+      "componentize-py",
+      [
+        "--quiet",
+        "-d",
+        WIT_DIR,
+        "-w",
+        world,
+        "componentize",
+        APP_MODULE,
+        "-p",
+        workDir,
+        "-p",
+        PYTHON_DIR,
+        "-p",
+        routeDir,
+        "-o",
+        output,
+      ],
+      { missing },
+    ),
+    runTool("componentize-py", ["--version"], { missing }),
+  ]);
   if (result.exitCode !== 0) {
     const diagnostics = `${result.stdout}${result.stderr}`.trimEnd();
     throw new PolyrouteError(
@@ -130,7 +146,12 @@ async function componentize(
     );
   }
 
-  return { wasm: await readFile(output), sources };
+  const sentBytesPerInstance = pythonSentBytesPerInstance(version.stdout);
+  return {
+    wasm: await readFile(output),
+    sources,
+    ...(sentBytesPerInstance === undefined ? {} : { sentBytesPerInstance }),
+  };
 }
 
 /** Whether Python source imports `polyroute_fetch` or `poll_loop`, or uses `outgoing_handler`. */
