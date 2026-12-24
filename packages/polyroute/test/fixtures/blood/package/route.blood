@@ -1,0 +1,5 @@
+namespace greeter.api
+
+pub fn handle(request: polyroute.Request) -> polyroute.Response {
+    polyroute.Response.text(greeter.lib.greet(request.query("name") ?? "world"))
+}

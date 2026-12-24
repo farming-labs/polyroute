@@ -1,0 +1,361 @@
+/// Exports a Blood route as `wasi:http/incoming-handler`, over the component model's canonical ABI.
+///
+/// Blood builds a core module, and names an import only by its symbol. polyroute renames each
+/// `polyroute_*` symbol below to its WASI name once the module is linked, then wraps the module in
+/// a component (`src/languages/blood-component.ts`). A signature here is the import's lowered one:
+/// handles are `i32`, a string or list argument is its pointer and length, and a result that
+/// doesn't fit one value is written to the `Area` passed last.
+namespace polyroute_entry
+
+/// Room for the largest result an import writes: `outgoing-body.finish`'s 40 bytes, whose error
+/// code can hold a `u64`. A discriminant is written as one byte, so `byte` reads it without the
+/// rest of its word.
+@repr(C)
+@align(8)
+priv struct Area { words: [u32; 10] }
+
+priv fn area() -> Area { Area { words: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] } }
+priv fn Area.byte(a: Area, at: u64) -> u32 { (a.words[at / 4] >> (at % 4 * 8).to_u32()) & 255 }
+priv fn Area.tag(a: Area) -> u32 { a.byte(0) }
+
+priv extern service Wasi {
+    fn request_method(request: i32, mut out: Area) = "polyroute_request_method";
+    fn request_target(request: i32, mut out: Area) = "polyroute_request_path_with_query";
+    fn request_headers(request: i32) -> i32 = "polyroute_request_headers";
+    fn request_consume(request: i32, mut out: Area) = "polyroute_request_consume";
+    fn request_drop(request: i32) = "polyroute_request_drop";
+
+    fn fields_get(fields: i32, name: [u8], mut out: Area) = "polyroute_fields_get";
+    fn fields_entries(fields: i32, mut out: Area) = "polyroute_fields_entries";
+    fn fields_new() -> i32 = "polyroute_fields_new";
+    fn fields_append(fields: i32, name: [u8], value: [u8], mut out: Area) = "polyroute_fields_append";
+    fn fields_from_list(entries: std.ffi.MutPtr<u32>, count: i32, mut out: Area) = "polyroute_fields_from_list";
+    fn fields_drop(fields: i32) = "polyroute_fields_drop";
+
+    fn incoming_body_stream(body: i32, mut out: Area) = "polyroute_incoming_body_stream";
+    fn incoming_body_drop(body: i32) = "polyroute_incoming_body_drop";
+    fn input_read(stream: i32, max: i64, mut out: Area) = "polyroute_input_stream_blocking_read";
+    fn input_drop(stream: i32) = "polyroute_input_stream_drop";
+
+    fn response_new(headers: i32) -> i32 = "polyroute_response_new";
+    fn response_set_status(response: i32, status: i32) -> i32 = "polyroute_response_set_status_code";
+    fn response_body(response: i32, mut out: Area) = "polyroute_response_body";
+    fn response_drop(response: i32) = "polyroute_response_drop";
+    /// `value` is the response, or, when `failed` is 1, the error code, whose payload follows it.
+    fn outparam_set(out: i32, failed: i32, value: i32, p0: i32, p1: i64, p2: i32, p3: i32, p4: i32, p5: i32) = "polyroute_response_outparam_set";
+
+    fn outgoing_body_write(body: i32, mut out: Area) = "polyroute_outgoing_body_write";
+    fn outgoing_body_finish(body: i32, has_trailers: i32, trailers: i32, mut out: Area) = "polyroute_outgoing_body_finish";
+    fn output_check(stream: i32, mut out: Area) = "polyroute_output_stream_check_write";
+    fn output_write(stream: i32, bytes: [u8], mut out: Area) = "polyroute_output_stream_write";
+    fn output_write_and_flush(stream: i32, bytes: [u8], mut out: Area) = "polyroute_output_stream_blocking_write_and_flush";
+    fn output_flush(stream: i32, mut out: Area) = "polyroute_output_stream_blocking_flush";
+    fn output_subscribe(stream: i32) -> i32 = "polyroute_output_stream_subscribe";
+    fn output_drop(stream: i32) = "polyroute_output_stream_drop";
+    fn pollable_block(pollable: i32) = "polyroute_pollable_block";
+    fn pollable_drop(pollable: i32) = "polyroute_pollable_drop";
+    fn error_drop(error: i32) = "polyroute_error_drop";
+    fn stdout() -> i32 = "polyroute_get_stdout";
+    fn stderr() -> i32 = "polyroute_get_stderr";
+
+    // Blood's own allocator and `memcpy`, which its wasm runtime defines.
+    fn alloc(size: std.ffi.CSize, align: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "blood_alloc";
+    fn free(ptr: std.ffi.MutPtr<u8>, size: std.ffi.CSize) = "blood_free";
+    fn copy_in(@ptr mut to: [u8], from: std.ffi.Ptr<u8>, n: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "memcpy";
+    fn copy_out(to: std.ffi.MutPtr<u8>, @ptr from: [u8], n: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "memcpy";
+    fn copy(to: std.ffi.MutPtr<u8>, from: std.ffi.Ptr<u8>, n: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "memcpy";
+}
+
+/// `wasi:io`'s limit for one `blocking-write-and-flush`.
+priv const BLOCKING_WRITE_LIMIT: u64 = 4096
+priv const READ_CHUNK: i64 = 65536
+/// `error-code`'s `internal-error`.
+priv const INTERNAL_ERROR: i32 = 38
+/// `stream-error`'s `closed`. The other case, 0, holds an `error` to drop.
+priv const CLOSED: u32 = 1
+/// `header-error`'s `forbidden`.
+priv const FORBIDDEN: u32 = 1
+
+priv fn size(n: u64) -> std.ffi.CSize { std.ffi.CSize.from_u64(n) }
+
+/// Copies a list the host wrote into this module's memory into a `Vec`, and frees the host's.
+priv fn take_bytes(addr: u32, len: u32) -> Vec<u8> needs { Wasi, std.Unsafe } {
+    let bytes: Vec<u8> = []
+    append_bytes(mut bytes, addr, len)
+    bytes
+}
+
+priv fn append_bytes(mut bytes: Vec<u8>, addr: u32, len: u32) needs { Wasi, std.Unsafe } {
+    if len == 0 { return }
+    let n = len.to_u64()
+    let start = bytes.len()
+    bytes.resize_u8(start + n, 0)
+    let _ = Wasi.copy_in(mut bytes.slice_mut(start, start + n), std.ffi.Ptr.from_raw<u8>(addr.to_u64()), size(n))
+    Wasi.free(std.ffi.MutPtr.from_raw<u8>(addr.to_u64()), size(n))
+}
+
+priv fn take_text(addr: u32, len: u32) -> str needs { Wasi, std.Unsafe } {
+    let bytes = take_bytes(addr, len)
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// A field value is bytes. `fetch` reads each as the code point of its number, so this does too.
+priv fn take_field(addr: u32, len: u32) -> str needs { Wasi, std.Unsafe } {
+    let bytes = take_bytes(addr, len)
+    if std.bytes.is_ascii(bytes) { return std.text.from_utf8_lossy(bytes) }
+    let text = ""
+    for byte in bytes { text.push_char(std.text.Char(byte.to_u32())) }
+    text
+}
+
+/// The bytes of a field value, or `.None` when a character has no byte.
+priv fn field_bytes(value: str) -> Option<Vec<u8>> {
+    let utf8 = std.bytes.of_str(value)
+    if std.bytes.is_ascii(utf8) { return .Some(utf8) }
+    let bytes: Vec<u8> = []
+    for c in value.chars() {
+        if c > 255 { return .None }
+        bytes.push(c.to_u8())
+    }
+    .Some(bytes)
+}
+
+priv layer HostIncoming(request: i32): polyroute.Incoming needs { Wasi, std.Unsafe } {
+    fn header(name: str) -> Option<str> {
+        let a = area()
+        let fields = Wasi.request_headers(request)
+        Wasi.fields_get(fields, name, mut a)
+        Wasi.fields_drop(fields)
+        let (list, count) = (a.words[0], a.words[1])
+        if count == 0 { return .None }
+        let items = std.ffi.Ptr.from_raw<u32>(list.to_u64())
+        let joined = ""
+        for i in 0..count.to_u64() {
+            if i > 0 { joined.push(", ") }
+            joined.push(take_field(items.read_at(i * 2), items.read_at(i * 2 + 1)))
+        }
+        Wasi.free(std.ffi.MutPtr.from_raw<u8>(list.to_u64()), size(count.to_u64() * 8))
+        .Some(joined)
+    }
+
+    fn headers() -> Vec<polyroute.Header> {
+        let a = area()
+        let fields = Wasi.request_headers(request)
+        Wasi.fields_entries(fields, mut a)
+        Wasi.fields_drop(fields)
+        let (list, count) = (a.words[0], a.words[1])
+        let headers: Vec<polyroute.Header> = []
+        if count == 0 { return headers }
+        let items = std.ffi.Ptr.from_raw<u32>(list.to_u64())
+        for i in 0..count.to_u64() {
+            let name = take_text(items.read_at(i * 4), items.read_at(i * 4 + 1))
+            let value = take_field(items.read_at(i * 4 + 2), items.read_at(i * 4 + 3))
+            headers.push(polyroute.Header { name, value })
+        }
+        Wasi.free(std.ffi.MutPtr.from_raw<u8>(list.to_u64()), size(count.to_u64() * 16))
+        headers
+    }
+
+    fn body() -> Vec<u8> {
+        let bytes: Vec<u8> = []
+        let a = area()
+        Wasi.request_consume(request, mut a)
+        if a.tag() != 0 { return bytes }
+        let body = a.words[1].to_i32()
+        Wasi.incoming_body_stream(body, mut a)
+        assert a.tag() == 0
+        let stream = a.words[1].to_i32()
+        loop {
+            Wasi.input_read(stream, READ_CHUNK, mut a)
+            if a.tag() != 0 {
+                // The end of the body closes its stream. Any other error lost part of it, and a route
+                // must not take that for the whole, so it traps.
+                assert a.byte(4) == CLOSED
+                break
+            }
+            append_bytes(mut bytes, a.words[1], a.words[2])
+        }
+        Wasi.input_drop(stream)
+        Wasi.incoming_body_drop(body)
+        bytes
+    }
+}
+
+priv layer HostLog: polyroute.Log needs { Wasi } {
+    fn info(line: str) { print(Wasi.stdout(), line) }
+    fn error(line: str) { print(Wasi.stderr(), line) }
+}
+
+priv fn print(stream: i32, line: str) needs { Wasi } {
+    let _ = write_all(stream, std.bytes.of_str("$line\n"))
+    Wasi.output_drop(stream)
+}
+
+/// Whether a stream call failed. Its `stream-error` is `at` bytes into the result.
+priv fn stream_failed(a: Area, at: u64) -> bool needs { Wasi } {
+    if a.tag() == 0 { return false }
+    if a.byte(at) != CLOSED { Wasi.error_drop(a.words[at / 4 + 1].to_i32()) }
+    true
+}
+
+/// Writes `bytes` in as few host calls as the stream allows. Returns false once it's closed.
+priv fn write_all(stream: i32, bytes: [u8]) -> bool needs { Wasi } {
+    let a = area()
+    let len = bytes.len()
+    if len <= BLOCKING_WRITE_LIMIT {
+        Wasi.output_write_and_flush(stream, bytes, mut a)
+        return !stream_failed(a, 4)
+    }
+    let sent: u64 = 0
+    while sent < len {
+        Wasi.output_check(stream, mut a)
+        if stream_failed(a, 8) { return false }
+        // The permit is a `u64` at offset 8.
+        let permit = if a.words[3] != 0 { len } else { a.words[2].to_u64() }
+        if permit == 0 {
+            let ready = Wasi.output_subscribe(stream)
+            Wasi.pollable_block(ready)
+            Wasi.pollable_drop(ready)
+            continue
+        }
+        let end = std.num.min(len, sent + permit)
+        Wasi.output_write(stream, bytes[sent..end], mut a)
+        if stream_failed(a, 4) { return false }
+        sent = end
+    }
+    Wasi.output_flush(stream, mut a)
+    !stream_failed(a, 4)
+}
+
+/// Answers with `internal-error`, whose message polyroute puts in `ROUTE_ERROR`.
+priv fn refuse(out: i32, message: str) needs { Wasi, std.Unsafe } {
+    let n = message.len()
+    let text = Wasi.alloc(size(n), size(1))
+    let _ = Wasi.copy_out(text, std.bytes.of_str(message), size(n))
+    Wasi.outparam_set(out, 1, INTERNAL_ERROR, 1, text.raw().to_i64(), n.to_i32(), 0, 0, 0)
+    Wasi.free(text, size(n))
+}
+
+/// A response's headers as host fields, or `.None` once it has refused the response.
+priv fn response_fields(headers: Vec<polyroute.Header>, out: i32) -> Option<i32> needs { Wasi, std.Unsafe } {
+    let count = headers.len()
+    if count == 0 { return .Some(Wasi.fields_new()) }
+    // One allocation holds the list and every string it points to.
+    let values: Vec<Vec<u8>> = []
+    let total = count * 16
+    for h in headers {
+        let .Some(value) = field_bytes(h.value) else {
+            refuse(out, "can't send the header ${h.name}: its name or value isn't valid")
+            return .None
+        }
+        total += h.name.len() + value.len()
+        values.push(value)
+    }
+    let list = Wasi.alloc(size(total), size(4))
+    let words = std.ffi.MutPtr.from_raw<u32>(list.raw())
+    let at = count * 16
+    for i in 0..count {
+        for part in 0..2 {
+            let bytes: [u8] = if part == 0 { headers[i].name } else { values[i] }
+            words.write_at(i * 4 + part * 2, (list.raw() + at).to_u32())
+            words.write_at(i * 4 + part * 2 + 1, bytes.len().to_u32())
+            if bytes.len() > 0 { let _ = Wasi.copy_out(list.byte_add(at), bytes, size(bytes.len())) }
+            at += bytes.len()
+        }
+    }
+    let a = area()
+    Wasi.fields_from_list(words, count.to_i32(), mut a)
+    Wasi.free(list, size(total))
+    if a.tag() == 0 { return .Some(a.words[1].to_i32()) }
+
+    // `from-list` doesn't say which header it refused. Adding them again one at a time does, and
+    // only a refused response pays for it.
+    let fields = Wasi.fields_new()
+    let message = "can't send the response's headers"
+    for i in 0..count {
+        Wasi.fields_append(fields, headers[i].name, values[i], mut a)
+        if a.tag() == 0 { continue }
+        let reason = if a.byte(1) == FORBIDDEN { "routes can't set it" } else { "its name or value isn't valid" }
+        message = "can't send the header ${headers[i].name}: $reason"
+        break
+    }
+    Wasi.fields_drop(fields)
+    refuse(out, message)
+    .None
+}
+
+priv fn send(response: polyroute.Response, out: i32) needs { Wasi, std.Unsafe } {
+    let .Some(fields) = response_fields(response.headers, out) else { return }
+    let outgoing = Wasi.response_new(fields)
+    // A new response's status is 200.
+    if response.status != 200 && Wasi.response_set_status(outgoing, response.status.to_i32()) != 0 {
+        Wasi.response_drop(outgoing)
+        refuse(out, "can't send the status ${response.status}")
+        return
+    }
+    let a = area()
+    Wasi.response_body(outgoing, mut a)
+    assert a.tag() == 0
+    let body = a.words[1].to_i32()
+    Wasi.outparam_set(out, 0, outgoing, 0, 0, 0, 0, 0, 0)
+    if response.body.len() > 0 {
+        Wasi.outgoing_body_write(body, mut a)
+        assert a.tag() == 0
+        let stream = a.words[1].to_i32()
+        // A closed stream means the client left. There's no one to tell.
+        let _ = write_all(stream, response.body)
+        Wasi.output_drop(stream)
+    }
+    Wasi.outgoing_body_finish(body, 0, 0, mut a)
+}
+
+priv fn read_method(request: i32) -> polyroute.Method needs { Wasi, std.Unsafe } {
+    let a = area()
+    Wasi.request_method(request, mut a)
+    match a.tag() {
+        0 => .Get
+        1 => .Head
+        2 => .Post
+        3 => .Put
+        4 => .Delete
+        5 => .Connect
+        6 => .Options
+        7 => .Trace
+        8 => .Patch
+        _ => .Other(take_text(a.words[1], a.words[2]))
+    }
+}
+
+priv fn read_target(request: i32) -> str needs { Wasi, std.Unsafe } {
+    let a = area()
+    Wasi.request_target(request, mut a)
+    if a.tag() == 0 { "/" } else { take_text(a.words[1], a.words[2]) }
+}
+
+@export("polyroute_handle")
+pub fn export_handle(request: i32, out: i32) {
+    provide { Wasi, std.Unsafe } {
+        let incoming = polyroute.Request { method: read_method(request), target: read_target(request) }
+        let response = provide { HostIncoming(request), HostLog } { call_route(incoming) }
+        send(response, out)
+        Wasi.request_drop(request)
+    }
+}
+
+/// The canonical ABI's `cabi_realloc`: the host asks for memory to write strings and lists into.
+@export("polyroute_realloc")
+pub fn export_realloc(old: i32, old_size: i32, align: i32, new_size: i32) -> i32 {
+    // Nothing to allocate. The pointer only has to be aligned.
+    if new_size == 0 { return align }
+    provide { Wasi, std.Unsafe } {
+        let new_bytes = new_size.to_u32().to_u64()
+        let to = Wasi.alloc(size(new_bytes), size(align.to_u32().to_u64()))
+        if old_size != 0 {
+            let old_bytes = old_size.to_u32().to_u64()
+            let from = std.ffi.MutPtr.from_raw<u8>(old.to_u32().to_u64())
+            let _ = Wasi.copy(to, std.ffi.Ptr.as_const(from), size(std.num.min(old_bytes, new_bytes)))
+            Wasi.free(from, size(old_bytes))
+        }
+        to.raw().to_i32()
+    }
+}

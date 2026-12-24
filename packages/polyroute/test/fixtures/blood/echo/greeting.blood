@@ -1,0 +1,2 @@
+// Another file of the same route.
+pub fn greeting(mut out: str) { out.push("hello from another file\n") }

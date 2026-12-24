@@ -1,0 +1,3 @@
+pub fn handle(request: polyroute.Request) -> polyroute.Response needs { std.sys.Fs } {
+    polyroute.Response.text(std.sys.Fs.read_text("/etc/hosts") ?? "")
+}

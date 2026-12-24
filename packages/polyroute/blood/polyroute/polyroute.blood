@@ -1,0 +1,106 @@
+/// The Blood side of polyroute. A Blood route is a function from a request to a response:
+///
+///     pub fn handle(request: polyroute.Request) -> polyroute.Response {
+///         polyroute.Response.text("hello from ${request.path()}")
+///     }
+///
+/// The method and URL come with the request. A handler that reads headers or the body says so in
+/// its signature, with `needs { polyroute.Incoming }`, and polyroute reads them from the host when
+/// the handler asks, so a handler doesn't pay for what it doesn't read.
+namespace polyroute
+
+/// The order is `wasi:http`'s, which the generated entry relies on.
+@derive(Eq, Show)
+pub enum Method { Get, Head, Post, Put, Delete, Connect, Options, Trace, Patch, Other(str) }
+
+pub struct Request {
+    pub method: Method
+    /// The path and query as sent, such as `/api/primes?limit=10`.
+    pub target: str
+}
+
+/// The path, without the query.
+pub fn Request.path(r: Request) -> str {
+    let end = r.target.find("?") ?? r.target.len()
+    r.target[0..end]
+}
+
+/// The first value of a query parameter, decoded as a form does: `+` is a space.
+/// `.None` when it's missing or isn't valid UTF-8 once decoded.
+pub fn Request.query(r: Request, name: str) -> Option<str> {
+    let end = r.target.len()
+    let at = r.target.find("?") ?? end
+    while at < end {
+        // `at` is the `?` or `&` before a pair.
+        let from = at + 1
+        let to = r.target.find_from("&", from) ?? end
+        let eq = std.num.min(r.target.find_from("=", from) ?? to, to)
+        if (decode_form(r.target[from..eq]) ?? "") == name {
+            if eq == to { return .Some("") }
+            return try { .Some(decode_form(r.target[eq + 1..to])?) } catch { std.Malformed { .. } => .None }
+        }
+        at = to
+    }
+    .None
+}
+
+priv fn decode_form(s: str) -> str fails { std.Malformed } {
+    let out = ""
+    std.url.decode_component(s, mut out)?
+    out
+}
+
+@derive(Eq, Show)
+pub struct Header { pub name: str, pub value: str }
+
+/// The parts of a request that polyroute reads from the host on demand.
+pub service Incoming {
+    /// A header's value, whatever the case of `name`. Repeated headers are joined with `, `.
+    fn header(name: str) -> Option<str>;
+    /// Every header, with lowercase names, in the order the host has them.
+    fn headers() -> Vec<Header>;
+    /// The body. A second call returns nothing, since the host hands a body over once.
+    fn body() -> Vec<u8>;
+}
+
+/// Lines for the server's console.
+pub service Log {
+    fn info(line: str) -> ();
+    fn error(line: str) -> ();
+}
+
+pub struct Response {
+    pub status: u16 = 200
+    pub headers: Vec<Header>
+    pub body: Vec<u8>
+}
+
+/// A response with no body and no headers.
+pub fn Response.empty(status: u16) -> Response {
+    Response { status: status, headers: [], body: [] }
+}
+
+/// A UTF-8 body typed `text/plain;charset=UTF-8`, as `new Response(string)` is.
+pub fn Response.text(body: str) -> Response {
+    Response.typed("text/plain;charset=UTF-8", std.bytes.of_str(body))
+}
+
+/// A value whose type derives `std.Json`, as `Response.json(value)` sends one.
+pub fn Response.json<T: std.Json>(value: T) -> Response {
+    Response.typed("application/json", std.bytes.of_str(std.json.encode<T>(value)))
+}
+
+pub fn Response.typed(content_type: str, move body: Vec<u8>) -> Response {
+    Response { headers: [Header { name: "content-type", value: content_type.clone() }], body: body }
+}
+
+pub fn Response.with_status(move r: Response, status: u16) -> Response {
+    r.status = status
+    r
+}
+
+/// Adds a header. A header of the same name that's already there stays.
+pub fn Response.with_header(move r: Response, name: str, value: str) -> Response {
+    r.headers.push(Header { name: name.clone(), value: value.clone() })
+    r
+}

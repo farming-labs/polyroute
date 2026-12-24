@@ -1,0 +1,2 @@
+// A build leaves tests out, so this doesn't have to compile.
+test "not built" { assert no_such_name() }

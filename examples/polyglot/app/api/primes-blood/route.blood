@@ -1,0 +1,37 @@
+// The same trial-division workload as the Rust and TypeScript routes, for paired benchmarks.
+const DEFAULT_LIMIT: u32 = 10_000
+const MAX_LIMIT: u32 = 5_000_000
+
+@derive(std.Json)
+struct Answer { limit: u32, primes: u32 }
+
+fn is_prime(candidate: u32) -> bool {
+    let d: u32 = 2
+    while d * d <= candidate {
+        if candidate % d == 0 { return false }
+        d += 1
+    }
+    true
+}
+
+fn count_primes(limit: u32) -> u32 {
+    let count: u32 = 0
+    for candidate in 2..limit {
+        if is_prime(candidate) { count += 1 }
+    }
+    count
+}
+
+fn parse_limit(text: str) -> Option<u32> {
+    let value = std.num.parse_u64(text) ?? return .None
+    if value > std.u32.MAX.to_u64() { return .None }
+    .Some(value.to_u32())
+}
+
+pub fn handle(request: polyroute.Request) -> polyroute.Response {
+    if request.method != polyroute.Method.Get {
+        return polyroute.Response.empty(405).with_header("allow", "GET")
+    }
+    let limit = std.num.min(parse_limit(request.query("limit") ?? "") ?? DEFAULT_LIMIT, MAX_LIMIT)
+    polyroute.Response.json(Answer { limit, primes: count_primes(limit) })
+}

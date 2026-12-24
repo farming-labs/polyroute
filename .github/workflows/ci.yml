@@ -95,6 +95,31 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install componentize-py==0.26.0
+      # Blood builds WebAssembly with the system's Clang and wasm-ld. Its installer
+      # checks the archive against the release's checksums.
+      - name: Install Blood
+        shell: bash
+        env:
+          BLOOD_VERSION: "0.0.21"
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get install -y clang lld ;;
+            macOS)
+              brew install llvm lld
+              echo "BLOOD_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+              echo "BLOOD_WASM_LD=$(brew --prefix lld)/bin/wasm-ld" >> "$GITHUB_ENV"
+              ;;
+          esac
+          url="https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install"
+          if [ "$RUNNER_OS" = Windows ]; then
+            curl -fsSLO "$url/install.ps1"
+            pwsh -File install.ps1 -Version "$BLOOD_VERSION"
+            cygpath -w "$LOCALAPPDATA/Programs/Blood/bin" >> "$GITHUB_PATH"
+          else
+            curl -fsSLO "$url/install.sh"
+            sh install.sh --version "$BLOOD_VERSION"
+            echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          fi
       - run: pnpm install --frozen-lockfile
       # The addon for `experimental.runtime: "wasmtime"`, which its tests load.
       - run: pnpm --filter @farming-labs/polyroute-wasmtime build
