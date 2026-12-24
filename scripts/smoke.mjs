@@ -143,7 +143,7 @@ async function preparePackedApp() {
  */
 async function checkWorkerDeployment(appDir) {
   const routes = (await readdir(path.join(appDir, "app"), { recursive: true })).filter((file) =>
-    /(^|[\\/])route\.(rs|go|py)$/.test(file),
+    /(^|[\\/])route\.(rs|go|py|blood)$/.test(file),
   );
   const chunks = (await readdir(path.join(appDir, "dist"), { recursive: true })).filter((file) =>
     /(^|[\\/])polyroute-worker-[^\\/]+\.js$/.test(file),
@@ -265,6 +265,19 @@ const checks = [
     path: "/api/slug?text=Hello%20World,%20Farm!",
     status: 200,
     body: '{"slug":"hello-world-farm","text":"Hello World, Farm!"}\n',
+  },
+  {
+    name: "Blood route with a query",
+    path: "/api/primes-blood?limit=100",
+    status: 200,
+    body: '{"limit":100,"primes":25}',
+  },
+  {
+    name: "Blood route rejects other methods",
+    path: "/api/primes-blood",
+    method: "DELETE",
+    status: 405,
+    body: "",
   },
   // Native outbound doesn't require JSPI; jco needs Node 24, Bun 1.3.10, Deno 2.3.2, or later.
   runtime === "wasmtime" || serverHasJspi()

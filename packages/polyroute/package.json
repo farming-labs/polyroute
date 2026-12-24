@@ -1,8 +1,9 @@
 {
   "name": "@farming-labs/polyroute",
   "version": "0.0.0",
-  "description": "Write web routes in Rust, Go, or Python and serve them as standard fetch handlers.",
+  "description": "Write web routes in Rust, Go, Python, or Blood and serve them as standard fetch handlers.",
   "keywords": [
+    "blood",
     "component-model",
     "fetch",
     "go",
@@ -22,6 +23,7 @@
     "directory": "packages/polyroute"
   },
   "files": [
+    "blood",
     "dist",
     "modules.d.ts",
     "python/*.py",

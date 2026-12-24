@@ -1,0 +1,5 @@
+pub fn handle(request: polyroute.Request) -> polyroute.Response {
+    let items: Vec<u64> = [1, 2, 3]
+    let at = std.num.parse_u64(request.query("at") ?? "0") ?? 0
+    polyroute.Response.text("${items[at]}")
+}

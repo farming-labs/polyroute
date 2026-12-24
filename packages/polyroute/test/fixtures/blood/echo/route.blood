@@ -1,0 +1,24 @@
+// Answers with everything it can read from the request, one field a line.
+pub fn handle(request: polyroute.Request) -> polyroute.Response needs { polyroute.Incoming, polyroute.Log } {
+    if request.path() == "/log" {
+        polyroute.Log.info("to stdout")
+        polyroute.Log.error("to stderr")
+    }
+    let method = match request.method {
+        .Get => "GET"
+        .Post => "POST"
+        .Other(name) => "other ${name}"
+        _ => "${request.method}"
+    }
+    let out = "method=$method\npath=${request.path()}\n"
+    out.push("q=${request.query("q") ?? "(none)"}\n")
+    out.push("x-test=${polyroute.Incoming.header("X-Test") ?? "(none)"}\n")
+    for h in polyroute.Incoming.headers() {
+        if h.name.starts_with("x-") { out.push("header ${h.name}: ${h.value}\n") }
+    }
+    let body = polyroute.Incoming.body()
+    out.push("length=${body.len()}\n")
+    if body.len() < 100 { out.push("body=${std.text.from_utf8_lossy(body)}\n") }
+    greeting(mut out)
+    polyroute.Response.text(out)
+}

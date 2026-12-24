@@ -1,0 +1,14 @@
+@derive(std.Json)
+struct Greeting { message: str, count: u64 }
+
+pub fn handle(request: polyroute.Request) -> polyroute.Response needs { polyroute.Incoming } {
+    match request.path() {
+        "/json" => polyroute.Response.json(Greeting { message: "héllo", count: 2 }).with_status(201)
+        "/empty" => polyroute.Response.empty(204)
+        "/headers" => polyroute.Response.text("ok").with_header("set-cookie", "a=1").with_header("set-cookie", "b=2").with_header("x-latin", "café")
+        "/forbidden" => polyroute.Response.text("no").with_header("connection", "close")
+        "/invalid" => polyroute.Response.text("no").with_header("x-bad", "日本")
+        "/bytes" => polyroute.Response.typed("application/octet-stream", polyroute.Incoming.body())
+        _ => polyroute.Response.text("not found").with_status(404)
+    }
+}

@@ -10,6 +10,7 @@ import { cacheDir, fixturesDir } from "./helpers.js";
 let root: string;
 let routeFile: string;
 let pythonDir: string;
+let bloodDir: string;
 let server: ViteDevServer;
 let onSsrUpdate: ((file: string) => void) | undefined;
 
@@ -53,6 +54,11 @@ beforeAll(async () => {
   for (const file of ["route.py", "greeting.py"]) {
     await copyFile(path.join(fixturesDir, "python", "echo", file), path.join(pythonDir, file));
   }
+  bloodDir = path.join(root, "blood");
+  await mkdir(bloodDir);
+  for (const file of ["route.blood", "greeting.blood"]) {
+    await copyFile(path.join(fixturesDir, "blood", "echo", file), path.join(bloodDir, file));
+  }
   server = await createServer({
     root,
     configFile: false,
@@ -65,7 +71,12 @@ beforeAll(async () => {
   // The first build of each route is a cold build, which can take minutes
   // when other test files compile at the same time. It belongs to setup, so
   // the tests below time only the rebuild after an edit.
-  await Promise.all([loadRoute(), loadRoute("/api/nested/route.rs"), loadPythonRoute()]);
+  await Promise.all([
+    loadRoute(),
+    loadRoute("/api/nested/route.rs"),
+    loadPythonRoute(),
+    loadRoute("/blood/route.blood"),
+  ]);
 });
 
 afterAll(async () => {
@@ -174,4 +185,24 @@ it("keeps Python portable in dev when the native build runtime is selected", asy
   } finally {
     await nativeBuildServer.close();
   }
+});
+
+it("rebuilds a Blood route when a file next to it changes", async () => {
+  const id = "/blood/route.blood";
+  const request = () => new Request("http://localhost/");
+  const before = await loadRoute(id);
+  expect(await (await before.fetch(request())).text()).toContain("hello from another file\n");
+
+  const greeting = path.join(bloodDir, "greeting.blood");
+  const changed = new Promise<void>((resolve) => {
+    onSsrUpdate = (file) => {
+      if (path.resolve(file) === greeting) resolve();
+    };
+  });
+  const source = await readFile(greeting, "utf8");
+  await writeFile(greeting, source.replace("hello from another file", "hello from the edit"));
+  await changed;
+
+  const after = await loadRoute(id);
+  expect(await (await after.fetch(request())).text()).toContain("hello from the edit\n");
 });

@@ -1,8 +1,8 @@
 # polyroute
 
-**Write web routes in Rust, Go, or Python and serve them as standard `fetch` handlers.**
+**Write web routes in Rust, Go, Python, or Blood and serve them as standard `fetch` handlers.**
 
-polyroute is a Vite plugin. Put a `route.rs`, `route.go`, or `route.py` next to your `route.ts`, and the import becomes a module that exports `(request: Request) => Promise<Response>`, the same shape as a TypeScript route handler. The route compiles to a WebAssembly component, which polyroute transpiles to JavaScript and bundles into your server build. A component built in any other language works too, imported as a prebuilt `.wasm` file.
+polyroute is a Vite plugin. Put a `route.rs`, `route.go`, `route.py`, or `route.blood` next to your `route.ts`, and the import becomes a module that exports `(request: Request) => Promise<Response>`, the same shape as a TypeScript route handler. The route compiles to a WebAssembly component, which polyroute transpiles to JavaScript and bundles into your server build. A component built in any other language works too, imported as a prebuilt `.wasm` file.
 
 ```
 app/api/
@@ -10,9 +10,10 @@ app/api/
   primes/route.rs    #[wstd::http_server] async fn main(request, responder) { ... }
   slug/route.go      wasihttp.HandleFunc(func(w http.ResponseWriter, r *http.Request) { ... })
   stats/route.py     def POST(request: Request) -> Response: ...
+  greet/route.blood  pub fn handle(request: polyroute.Request) -> polyroute.Response { ... }
 ```
 
-The build writes a plain JavaScript server and, next to it, a `polyroute/` folder with each route's WebAssembly. Deploy both. The machine that runs them needs Node, nothing else: no Rust, Go, or Python toolchain, no wasmtime, no extra packages.
+The build writes a plain JavaScript server and, next to it, a `polyroute/` folder with each route's WebAssembly. Deploy both. The machine that runs them needs Node, nothing else: no Rust, Go, Python, or Blood toolchain, no wasmtime, no extra packages.
 
 > **Experimental.** Install the prerelease with `pnpm add -D @farming-labs/polyroute@beta`.
 
@@ -31,6 +32,7 @@ You need Node 22 or newer and Vite 8, plus the toolchain for each language you w
 | Rust      | `route.rs`                 | Rust with the `wasm32-wasip2` target: `rustup target add wasm32-wasip2`                                    |
 | Go        | `route.go` with a `go.mod` | Go 1.27.1 or newer                                                                                         |
 | Python    | `route.py`                 | [componentize-py](https://github.com/bytecodealliance/componentize-py) 0.26: `pip install componentize-py` |
+| Blood     | `route.blood`              | [Blood](https://github.com/anomalyco/blood#get-started) 0.0.21, Clang 16 or newer, and `wasm-ld`           |
 | Any other | `route.wasm`               | Whatever builds a `wasi:http` component for that language                                                  |
 
 The machine that builds needs these. The machine that runs the build output doesn't.
@@ -190,6 +192,46 @@ A function named `GET`, `HEAD`, `QUERY`, `POST`, `PUT`, `PATCH`, `DELETE`, or `O
 
 Modules next to the route can be imported, as can the standard library. componentize-py imports the route at build time and snapshots it, so top-level code runs once, during the build. CPython 3.14 runs inside the component, whatever Python installed componentize-py.
 
+### Blood
+
+> Blood is in early pre-alpha. It changes between releases, and its README says not to use it in production. polyroute is tested with Blood 0.0.21, and a failed build with another release says so.
+
+A Blood route defines `handle`:
+
+```rust
+// app/api/greet/route.blood
+@derive(std.Json)
+struct Greeting { message: str }
+
+pub fn handle(request: polyroute.Request) -> polyroute.Response {
+    let name = request.query("name") ?? "world"
+    polyroute.Response.json(Greeting { message: "Hello, $name" })
+}
+```
+
+The `polyroute` package comes with polyroute. It provides:
+
+- `Request`, with `method`, `target` (the path and query as sent), `path()`, and `query(name)`, which returns the first value, decoded.
+- `Response.text(body)`, `Response.json(value)` for a type that derives `std.Json`, `Response.typed(content_type, bytes)`, and `Response.empty(status)`. `with_status` and `with_header` change one.
+- `Incoming`, a service with `header(name)`, `headers()`, and `body()`. A handler that uses it says so in its signature: `needs { polyroute.Incoming }`. polyroute reads each from the host when the handler asks.
+- `Log`, a service with `info(line)` and `error(line)`, which write to the server's console.
+
+Every `.blood` file in the route's directory is part of the route, except tests (`*_tests.blood`), and so are its subdirectories, up to one with its own `route.blood` or `package.blood`. Editing any of them rebuilds the route in dev, without optimizing it, so measure a Blood route in a production build. To add dependencies, put a `package.blood` next to the route:
+
+```rust
+Package {
+    name: "greet"
+    deps: [Dep { name: "polyroute" }, Dep { name: "csv", source: .Blood }]
+}
+```
+
+Blood builds a core WebAssembly module that knows nothing of the component model. polyroute gives its imports and exports their WASI names, then wraps it with the `wasm-tools` jco ships, so there's nothing more to install ([ADR 0063](docs/decisions/0063-build-blood-routes.md)).
+
+What a Blood route can't do yet:
+
+- **Send HTTP requests**, or read the clock, random numbers, or the environment. A handler that needs another service fails to build, and the message names it.
+- **Say why it trapped.** Blood's freestanding WebAssembly target has no stderr, so a `ROUTE_TRAPPED` error doesn't have the trap's message.
+
 ### Any other language: a prebuilt component
 
 Import a `.wasm` file that is a component exporting `wasi:http/incoming-handler@0.2`, and it gets the same exports as any other route. That's the way in for languages polyroute doesn't build itself, and for components built elsewhere in your pipeline. polyroute checks the component's imports at build time, just like a route it built itself. So far only components from the toolchains above have been tested this way.
@@ -210,7 +252,7 @@ Every method reaches the route, and the route decides what to do with it. A fram
 
 Each route keeps one instance of its component and hands it every request, one at a time, like a long-running server process. A route that [sends requests](#outbound-requests) can have several requests waiting at once, so it gets up to 32 instances, one per request in flight:
 
-- **Global state persists between requests:** a `static` in Rust, a package-level variable in Go, a module global in Python. Use it for caches and lookup tables, and don't leave one request's data in it for the next.
+- **Global state persists between requests:** a `static` in Rust, a package-level variable in Go, a module global in Python. Use it for caches and lookup tables, and don't leave one request's data in it for the next. A Blood route has none: Blood only allows constants at the top level.
 - **A trap throws the instance away.** After a panic or an uncaught exception, the next request starts a new instance, so a trap can't affect later requests.
 - **Output belongs to its request.** What a route writes to stdout and stderr goes to the console. The stderr in a `ROUTE_TRAPPED` error is only from the request that trapped: its last 20 lines, and, when a Go panic's stack trace is longer than that, the panic's first lines, which say what went wrong ([ADR 0045](docs/decisions/0045-keep-go-panic-messages-in-trap-errors.md)).
 - **An instance's memory stays allocated** while the process runs: once per route, or once per instance a route that sends requests has started.
@@ -444,6 +486,7 @@ The polyglot example's 15 smoke checks passed with Bun 1.3.10 and 1.4.5 and Deno
    - Rust: `cargo build --release --target wasm32-wasip2`. All Rust routes share one target directory under Vite's cache directory (`node_modules/.vite/polyroute`), so dependencies compile once.
    - Go: `go tool componentize-go build`.
    - Python: `componentize-py`, against the `polyroute:route/route` world in [`wit/`](packages/polyroute/wit), or `polyroute:route/outbound-route` for a route that [sends requests](#outbound-requests). Native builds select the corresponding `native-route` or `native-outbound-route` world, which adds the private buffered transfer interface.
+   - Blood: `blood build --target wasm32-unknown-unknown --emit cdylib`, in a workspace polyroute writes under Vite's cache directory with a copy of the route's files. polyroute turns the module into a component against `polyroute:route/route`.
    - Prebuilt components are read as they are.
 2. [jco](https://github.com/bytecodealliance/jco) transpiles the component into JavaScript bindings and core Wasm modules, with its sync fast path, which calls the route's exports and imports without jco's async task bookkeeping ([ADR 0059](docs/decisions/0059-transpile-with-jco-0-25.md)). jco can't combine that with JSPI, so in a route that sends requests polyroute rewrites the bindings so calls into its synchronous host skip the bookkeeping ([why that's safe](docs/decisions/0002-skip-sync-task-bookkeeping.md)). Each list of request headers is copied into the guest in one pass, instead of one header at a time ([0028](docs/decisions/0028-copy-header-lists-in-one-pass.md)). Body bytes are copied once on their way across: the host keeps the copy jco makes of what the guest writes, and hands jco views of a request's body to copy into the guest ([0031](docs/decisions/0031-copy-route-bodies-once.md)). A route that sends requests is transpiled with JSPI, and the rewrite skips the two imports that can suspend (see [Outbound requests](#outbound-requests)). Its suspended calls resume with `setImmediate`, where jco would make a new `MessageChannel` for each. A route is transpiled with jco's debug logs only when `JCO_DEBUG` is set while it's transpiled. The output is cached by content hash, in a cache that keeps up to 512 MiB and removes the least recently used routes past that ([ADR 0057](docs/decisions/0057-limit-route-caches.md)).
 3. The bindings are bundled into your server build, together with polyroute's runtime. `vite build` moves the parts of jco's runtime that every route's bindings repeat into modules the routes share, so the server bundles them once ([ADR 0058](docs/decisions/0058-share-jco-runtime-between-routes.md)), and minifies the bindings, keeping function and class names; dev serves them as they are. The core modules are written to a `polyroute/` folder next to the chunk that loads them, so starting the server doesn't parse any route's WebAssembly. In dev, they're inlined instead.
@@ -485,24 +528,24 @@ A `204` or `205` sends no body either, so its `content-length` is left out with 
 
 Every error polyroute throws is a `PolyrouteError` with a stable `code`:
 
-| Code                         | When                                                                    |
-| ---------------------------- | ----------------------------------------------------------------------- |
-| `INVALID_OPTIONS`            | `polyroute()` got an option value it doesn't accept                     |
-| `TOOLCHAIN_MISSING`          | `cargo`, `go`, `componentize-py`, or a TinyGo tool isn't on `PATH`      |
-| `TARGET_MISSING`             | The `wasm32-wasip2` Rust target isn't installed                         |
-| `BUILD_FAILED`               | The route doesn't compile; the message includes the toolchain's output  |
-| `CLIENT_IMPORT`              | A route was imported from browser code                                  |
-| `UNSUPPORTED_IMPORT`         | The route needs an interface the runtime doesn't provide                |
-| `OUTBOUND_NOT_ALLOWED`       | The route sends HTTP requests, but `outbound` isn't set                 |
-| `MISSING_HANDLER`            | The component doesn't export `wasi:http/incoming-handler`               |
-| `ROUTE_INSTANTIATION_FAILED` | The compiled route couldn't be instantiated                             |
-| `UNSUPPORTED_RUNTIME`        | The route sends HTTP requests, and the runtime has no JSPI              |
-| `RUNTIME_UNAVAILABLE`        | The wasmtime runtime can't load its addon or a route's machine code     |
-| `ROUTE_TRAPPED`              | The route panicked, raised, or trapped; the message includes its stderr |
-| `ROUTE_NO_RESPONSE`          | The route returned without responding                                   |
-| `ROUTE_ERROR`                | The route responded with a `wasi:http` error code                       |
-| `ROUTE_INVALID_RESPONSE`     | The response can't be sent, for example an unfinished body              |
-| `ROUTE_WORKER_FAILED`        | A route's worker thread exited or failed to start, or the route closed  |
+| Code                         | When                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------- |
+| `INVALID_OPTIONS`            | `polyroute()` got an option value it doesn't accept                                         |
+| `TOOLCHAIN_MISSING`          | `cargo`, `go`, `componentize-py`, `blood`, or a TinyGo tool isn't on `PATH`                 |
+| `TARGET_MISSING`             | The `wasm32-wasip2` Rust target isn't installed                                             |
+| `BUILD_FAILED`               | The route doesn't compile; the message includes the toolchain's output                      |
+| `CLIENT_IMPORT`              | A route was imported from browser code                                                      |
+| `UNSUPPORTED_IMPORT`         | The route needs an interface the runtime doesn't provide                                    |
+| `OUTBOUND_NOT_ALLOWED`       | The route sends HTTP requests, but `outbound` isn't set                                     |
+| `MISSING_HANDLER`            | The component doesn't export `wasi:http/incoming-handler`, or a Blood route has no `handle` |
+| `ROUTE_INSTANTIATION_FAILED` | The compiled route couldn't be instantiated                                                 |
+| `UNSUPPORTED_RUNTIME`        | The route sends HTTP requests, and the runtime has no JSPI                                  |
+| `RUNTIME_UNAVAILABLE`        | The wasmtime runtime can't load its addon or a route's machine code                         |
+| `ROUTE_TRAPPED`              | The route panicked, raised, or trapped; the message includes its stderr                     |
+| `ROUTE_NO_RESPONSE`          | The route returned without responding                                                       |
+| `ROUTE_ERROR`                | The route responded with a `wasi:http` error code                                           |
+| `ROUTE_INVALID_RESPONSE`     | The response can't be sent, for example an unfinished body                                  |
+| `ROUTE_WORKER_FAILED`        | A route's worker thread exited or failed to start, or the route closed                      |
 
 A trapped request throws from `fetch`, so your framework's error handling decides what the client sees.
 
@@ -510,7 +553,7 @@ A `ROUTE_ERROR` message names the code as `wasi:http` spells it, with the route'
 
 ## Performance
 
-For language comparisons, use `node scripts/bench.mjs --matched`. It pairs the Rust prime and relay routes, Go slug route, and Python statistics route with TypeScript implementations of the same workloads. Every paired response must match the same expected bytes. The greeting is a server overhead reference, not a substitute for these workload baselines.
+For language comparisons, use `node scripts/bench.mjs --matched`. It pairs the Rust and Blood prime routes, Rust relay route, Go slug route, and Python statistics route with TypeScript implementations of the same workloads. Every paired response must match the same expected bytes. The greeting is a server overhead reference, not a substitute for these workload baselines.
 
 For [worker threads](#worker-threads-experimental), `node scripts/bench.mjs --mixed --baseline <file>` keeps every connection on primes to 100,000 while one more loop calls the light TypeScript route, and reports that route's latency beside the heavy route's throughput. `--heavy` and `--light` pick other routes.
 

@@ -672,6 +672,7 @@ export function polyroute(options: PolyrouteOptions = {}): Plugin {
           label,
           cacheDir,
           runtime: buildRuntime,
+          development: config.command === "serve",
           tinygo: config.command === "build" ? tinygo : undefined,
         });
         for (const source of sources) this.addWatchFile(source);

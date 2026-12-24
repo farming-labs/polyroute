@@ -1,0 +1,5 @@
+Package {
+    name: "greeter" // Any name but polyroute's own.
+    caps: []
+    deps: [Dep { name: "polyroute" }]
+}
